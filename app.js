@@ -260,7 +260,7 @@ function dayView() {
     let sel = "";
     if (S.sel && S.sel.printer === p) {
       const sTop = (S.sel.start - DAY_START) / SLOT * slotPx, sH = (Math.min(S.sel.end, DAY_END_VIEW) - S.sel.start) / SLOT * slotPx;
-      sel = `<div class="sel" style="top:${sTop}px;height:${sH}px">${S.selWaitingEnd ? "끝 칸을 누르세요" : `${hm(S.sel.start)} – ${hm(S.sel.end)}`}</div>`;
+      sel = `<div class="sel${sH < 40 ? " small" : ""}" style="top:${sTop}px;height:${sH}px"><span>${S.selWaitingEnd ? `${hm(S.sel.start)}부터 · 끝 칸을 누르세요` : `${hm(S.sel.start)} – ${hm(S.sel.end)}`}</span></div>`;
     }
     return `<div class="tt-col${on ? "" : " off"}" style="height:${total * slotPx}px">${slots}${blocks}${sel}</div>`;
   };
