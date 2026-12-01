@@ -1,9 +1,9 @@
-// 3D 프린터 예약웹 — 1단계 (로그인·가입, 달력, 시간표, 예약/취소, 내 정보)
+// 3D 프린터 예약웹 — 1~2단계 (예약 + 관리자 기능)
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, updateDoc, collection, query, where, onSnapshot,
-  runTransaction, serverTimestamp
+  runTransaction, serverTimestamp, getDocs, writeBatch, documentId, deleteDoc, addDoc
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -14,7 +14,8 @@ const db = getFirestore(fb);
 /* ============ 설정값 ============ */
 const SLOT = 10;                 // 10분 단위
 const DAY_START = 6 * 60;        // 06:00부터 예약 가능
-const DAY_END_VIEW = 24 * 60;    // 시간표는 24:00까지 보여줌
+const DAY_END_VIEW = 24 * 60;    // 달력 사용량 계산 범위
+const VIEW_END = 48 * 60;        // 시간표는 다음 날 24:00까지 (밤샘 끝나는 시각 고르기용, 다음 날 부분은 흐리게)
 const NIGHT_MARGIN = 4 * 60;     // 일과 종료 + 4시간 넘으면 밤샘
 const MIN = 60 * 1000;
 
@@ -28,7 +29,12 @@ const S = {
   selWaitingEnd: false,
   anon: false, sheetOpen: false, busy: false, editingId: null, extendOnly: false,
   signupRole: "student",
-  unsub: {}
+  daySet: {},           // 날짜별 휴일/단축일 설정 { "2026-12-23": { type: "short", endMin: 800, note } }
+  notes: [],            // 내 예약에 온 관리자 메시지
+  myLive: new Map(),    // 내 예약의 실제 상태(관리자가 취소·중지했는지)
+  admin: { pending: [], teachers: [], studentAdmins: [] },
+  adminInfo: {},        // settings/admins: 선생님 관리자 위치 등
+  unsub: {}, adminUnsub: {}
 };
 
 /* ============ 유틸 ============ */
@@ -49,10 +55,17 @@ function fmtRange(r) {
   const sameDay = ymd(s) === ymd(e);
   return `${hm(s.getHours() * 60 + s.getMinutes())} – ${sameDay ? "" : "다음 날 "}${hm(e.getHours() * 60 + e.getMinutes())}`;
 }
-// 일과 종료 시각(분). 2단계에서 단축일 설정을 반영할 예정
-function dayEndMin(dateStr) { return parseYmd(dateStr).getDay() === 4 ? 15 * 60 + 20 : 16 * 60 + 20; }
+// 일과 종료 시각(분): 단축일이면 관리자가 정한 시각, 아니면 목 15:20 / 나머지 16:20
+function baseEndMin(dateStr) { return parseYmd(dateStr).getDay() === 4 ? 15 * 60 + 20 : 16 * 60 + 20; }
+function dayEndMin(dateStr) { const d = S.daySet[dateStr]; return d && d.type === "short" ? d.endMin : baseEndMin(dateStr); }
+function isHoliday(dateStr) { return isWeekend(dateStr) || S.daySet[dateStr]?.type === "holiday"; }
+// 밤샘 여부: 시작한 날의 일과 종료 + 4시간을 넘겨서 끝나면 밤샘
+function isNight(startMs, endMs) { const ds = ymd(new Date(startMs)); return endMs > msOf(ds, dayEndMin(ds) + NIGHT_MARGIN); }
 function displayName(p) { return p.role === "teacher" ? `${p.name} 쌤` : `${p.studentNo} ${p.name}`; }
 function isAdmin(p) { return !!(p && (p.creator || p.adminTeacher || p.studentAdmin)); }
+function isTeacherAdmin(p) { return !!(p && (p.creator || p.adminTeacher)); }   // 승인·기장 지정·권한 넘기기 가능
+function isVip(p) { return !!(p && (p.creator || p.role === "teacher")); }       // 기장이 밀어낼 수 없는 사람
+function splitNo(no) { const s = String(no || ""); return s.length === 4 ? `${s[0]}학년 ${s[1]}반 ${Number(s.slice(2))}번` : s; }
 function daysSpanned(startMs, endMs) {
   const out = []; let d = parseYmd(ymd(new Date(startMs)));
   const last = ymd(new Date(endMs - 1));
@@ -76,12 +89,15 @@ const I = {
   logo: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h10v5H7z"/><path d="M10 9l2 3 2-3"/><path d="M5 20h14"/><path d="M8 16h8"/></svg>',
   left: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
   right: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+  x: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  dots: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>',
   ban: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#B42318" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></svg>'
 };
 
 /* ============ 로그인 흐름 ============ */
 onAuthStateChanged(auth, async (u) => {
   Object.values(S.unsub).forEach(f => f && f()); S.unsub = {};
+  Object.values(S.adminUnsub).forEach(f => f && f()); S.adminUnsub = {}; S.adminStarted = false;
   S.user = u; S.profile = null;
   if (!u) return render();
   const snap = await getDoc(doc(db, "users", u.uid));
@@ -97,10 +113,45 @@ function startListeners() {
   });
   S.unsub.mine = onSnapshot(collection(db, "users", S.user.uid, "myReservations"), s => {
     S.myRes = new Map(s.docs.map(d => [d.id, d.data()]));
+    watchMine(); render();
+  });
+  S.unsub.profile = onSnapshot(doc(db, "users", S.user.uid), s => {
+    if (!s.exists()) return;
+    const wasAdmin = isAdmin(S.profile); S.profile = s.data();
+    if (isAdmin(S.profile) !== wasAdmin || !S.adminStarted) startAdminListeners();
     render();
   });
-  S.unsub.profile = onSnapshot(doc(db, "users", S.user.uid), s => { if (s.exists()) { S.profile = s.data(); render(); } });
-  watchMonth(); watchDay();
+  S.unsub.daySet = onSnapshot(collection(db, "daySettings"), s => {
+    S.daySet = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); render();
+  });
+  S.unsub.adminInfo = onSnapshot(doc(db, "settings", "admins"), s => { S.adminInfo = s.exists() ? s.data() : {}; render(); });
+  watchMonth(); watchDay(); startAdminListeners();
+}
+// 내 예약 id 목록이 바뀔 때마다: 실제 상태 + 관리자 메시지 다시 구독 (in 조건은 30개까지라 다가오는 것 위주)
+function watchMine() {
+  S.unsub.myLive && S.unsub.myLive(); S.unsub.notes && S.unsub.notes();
+  const ids = [...S.myRes.entries()].sort((a, b) => b[1].startMs - a[1].startMs).slice(0, 30).map(([id]) => id);
+  if (!ids.length) { S.myLive = new Map(); S.notes = []; return; }
+  S.unsub.myLive = onSnapshot(query(collection(db, "reservations"), where(documentId(), "in", ids)), s => {
+    S.myLive = new Map(s.docs.map(d => [d.id, { id: d.id, ...d.data() }])); render();
+  });
+  S.unsub.notes = onSnapshot(query(collection(db, "resNotes"), where("resId", "in", ids)), s => {
+    S.notes = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdMs || 0) - (a.createdMs || 0)); render();
+  });
+}
+function startAdminListeners() {
+  Object.values(S.adminUnsub).forEach(f => f && f()); S.adminUnsub = {};
+  S.adminStarted = true;
+  if (!isAdmin(S.profile)) return;
+  S.adminUnsub.pending = onSnapshot(query(collection(db, "reservations"), where("status", "==", "pending")), s => {
+    S.admin.pending = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => r.endMs > Date.now()).sort((a, b) => a.startMs - b.startMs); render();
+  });
+  S.adminUnsub.teachers = onSnapshot(query(collection(db, "users"), where("role", "==", "teacher")), s => {
+    S.admin.teachers = s.docs.map(d => ({ uid: d.id, ...d.data() })); render();
+  });
+  S.adminUnsub.sa = onSnapshot(query(collection(db, "users"), where("studentAdmin", "==", true)), s => {
+    S.admin.studentAdmins = s.docs.map(d => ({ uid: d.id, ...d.data() })); render();
+  });
 }
 function watchMonth() {
   S.unsub.month && S.unsub.month();
@@ -112,7 +163,7 @@ function watchMonth() {
 }
 function watchDay() {
   S.unsub.day && S.unsub.day();
-  S.unsub.day = onSnapshot(query(collection(db, "reservations"), where("days", "array-contains", S.date)), s => {
+  S.unsub.day = onSnapshot(query(collection(db, "reservations"), where("days", "array-contains-any", [S.date, ymd(addDays(parseYmd(S.date), 1))])), s => {
     S.dayRes = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => r.status === "confirmed" || r.status === "pending");
     if (S.view === "day") render();
   });
@@ -171,7 +222,7 @@ function signupView() {
 function teacherWaitView() {
   return `<div class="center"><div class="card">
     <h1>승인 기다리는 중</h1>
-    <p>${esc(S.profile.name)} 쌤 계정은 관리자 선생님이 승인하면 사용할 수 있어요.</p>
+    <p>${S.profile.rejected ? `${esc(S.profile.name)} 쌤 계정 신청이 거절됐어요. 관리자 선생님께 문의해 주세요.` : `${esc(S.profile.name)} 쌤 계정은 관리자 선생님이 승인하면 사용할 수 있어요.`}</p>
     <button class="btn" data-act="logout">로그아웃</button>
   </div></div>`;
 }
@@ -181,7 +232,7 @@ function navView() {
   if (isAdmin(S.profile)) items.push(["admin", "관리자", I.admin]);
   const cur = S.view === "day" ? "cal" : S.view;
   return `<nav class="nav" aria-label="메뉴"><div class="logo">${I.logo}</div>
-    ${items.map(([k, l, ic]) => `<button data-act="go" data-v="${k}" aria-label="${l}" ${cur === k ? 'aria-current="page"' : ""}>${ic}<span class="lbl">${l}</span></button>`).join("")}
+    ${items.map(([k, l, ic]) => { const n = k === "admin" ? adminCount() : 0; return `<button data-act="go" data-v="${k}" aria-label="${l}${n ? `, 처리할 일 ${n}개` : ""}" ${cur === k ? 'aria-current="page"' : ""}>${ic}<span class="lbl">${l}</span>${n ? `<span class="badge">${n}</span>` : ""}</button>`; }).join("")}
     <button class="me" data-act="go" data-v="me" aria-label="내 정보" ${cur === "me" ? 'aria-current="page"' : ""}>${I.me}<span class="lbl">내 정보</span></button>
   </nav>`;
 }
@@ -189,6 +240,8 @@ function pageView() {
   if (S.view === "cal") return calView();
   if (S.view === "day") return dayView();
   if (S.view === "me") return meView();
+  if (S.view === "msg") return notesView();
+  if (S.view === "admin" && isAdmin(S.profile)) return adminView();
   const names = { msg: "메시지", notice: "안내", admin: "관리자" };
   return `<div class="head"><h1>${names[S.view]}</h1></div><p class="empty">다음 단계에서 만들어요.</p>`;
 }
@@ -212,13 +265,15 @@ function calView() {
   for (let i = 0; i < cellCount; i++) {
     const d = addDays(start, i), ds = ymd(d);
     const other = d.getMonth() !== m.getMonth();
-    const closed = other || d.getDay() === 0 || d.getDay() === 6;
+    const closed = other || isHoliday(ds);
+    const set = !other ? S.daySet[ds] : null;
+    const tag = set?.type === "holiday" ? `<span class="tag">${esc(set.note || "휴일")}</span>` : set?.type === "short" ? `<span class="tag short">단축 ${hm(set.endMin)}</span>` : "";
     const cls = ["day", d.getDay() === 0 ? "sun" : "", d.getDay() === 6 ? "sat" : "", other ? "other" : "", closed ? "closed" : "", ds === today ? "today" : ""].join(" ");
     const u = usage[ds] || { 1: 0, 2: 0 }, full = DAY_END_VIEW - DAY_START;
     const bar = n => `<span class="bar">${n}<b><i style="width:${Math.min(100, Math.round(u[n] / full * 100))}%"></i></b></span>`;
     cells.push(closed
-      ? `<div class="${cls}" aria-disabled="true"><span class="n">${d.getDate()}</span></div>`
-      : `<button class="${cls}" data-act="openDay" data-v="${ds}" aria-label="${dateLabel(ds)} 시간표 보기"><span class="n">${d.getDate()}</span><span class="bars">${bar(1)}${bar(2)}</span></button>`);
+      ? `<div class="${cls}" aria-disabled="true"><span class="n">${d.getDate()}</span>${tag}</div>`
+      : `<button class="${cls}" data-act="openDay" data-v="${ds}" aria-label="${dateLabel(ds)} 시간표 보기"><span class="n">${d.getDate()}</span>${tag}<span class="bars">${bar(1)}${bar(2)}</span></button>`);
   }
   return `<div class="head">
       <button class="iconbtn" data-act="month" data-v="-1" aria-label="이전 달">${I.left}</button>
@@ -230,46 +285,66 @@ function calView() {
     <section class="cal" aria-label="달력"><div class="wd">${WD.map(w => `<span>${w}</span>`).join("")}</div><div class="grid">${cells.join("")}</div></section>`;
 }
 
+/* ---------- 예약 칸의 ⋮ 메뉴 항목 ---------- */
+function menuItems(r, mine, now) {
+  const it = [];
+  if (mine) {
+    if (r.startMs > now) it.push(["edit", "수정"]);
+    if (r.endMs > now) it.push(["extend", "연장"], ["cancel", "예약 취소", true]);
+  } else {
+    if (r.status === "pending" && isTeacherAdmin(S.profile)) it.push(["approve", "밤샘 승인"], ["reject", "밤샘 거절", true]);
+    if (isAdmin(S.profile) && r.endMs > now && (!r.vip || isTeacherAdmin(S.profile))) it.push(["push", "밀어내기", true]);
+  }
+  return it;
+}
+
 /* ---------- 시간표 ---------- */
 function dayView() {
   const ds = S.date, slotPx = 16, now = Date.now();
-  const total = (DAY_END_VIEW - DAY_START) / SLOT;
+  const total = (VIEW_END - DAY_START) / SLOT;
+  const nextTop = (1440 - DAY_START) / SLOT * slotPx;
+  const nextDs = ymd(addDays(parseYmd(ds), 1));
   const top = ms => ((ms - msOf(ds, DAY_START)) / MIN) / SLOT * slotPx;
   let hours = "";
-  for (let h = 6; h <= 24; h++) hours += `<span style="top:${(h * 60 - DAY_START) / SLOT * slotPx}px">${pad(h)}:00</span>`;
+  for (let h = 6; h <= 48; h++) hours += `<span class="${h >= 24 ? "nx" : ""}" style="top:${(h * 60 - DAY_START) / SLOT * slotPx}px">${pad(h % 24)}:00</span>`;
 
   const col = (p) => {
     const on = S.printers["p" + p];
     let slots = "";
     for (let i = 0; i < total; i++) {
       const min = DAY_START + i * SLOT, past = msOf(ds, min) + SLOT * MIN <= now;
-      slots += `<button class="slot${past ? " past" : ""}" style="top:${i * slotPx}px" data-act="slot" data-p="${p}" data-m="${min}" ${past || !on ? "disabled" : ""} aria-label="프린터${p} ${hm(min)}"></button>`;
+      slots += `<button class="slot${past ? " past" : ""}${min >= 1440 ? " nx" : ""}" style="top:${i * slotPx}px" data-act="slot" data-p="${p}" data-m="${min}" ${past || !on ? "disabled" : ""} aria-label="프린터${p} ${min >= 1440 ? "다음 날 " : ""}${hm(min)}"></button>`;
     }
+    let menuHtml = "";
     const blocks = S.dayRes.filter(r => r.printer === p).map(r => {
-      const vs = Math.max(r.startMs, msOf(ds, DAY_START)), ve = Math.min(r.endMs, msOf(ds, DAY_END_VIEW));
+      const vs = Math.max(r.startMs, msOf(ds, DAY_START)), ve = Math.min(r.endMs, msOf(ds, VIEW_END));
       if (ve <= vs) return "";
       const mine = S.myRes.has(r.id);
-      const cls = ["blk", mine ? "mine" : "", r.status === "pending" ? "pending" : ""].join(" ");
+      const editing = S.editingId === r.id;   // 수정·연장 중인 내 예약은 흐리게 + 눌러도 통과해서 아래 칸이 눌리게
+      const cls = ["blk", mine ? "mine" : "", r.status === "pending" ? "pending" : "", editing ? "editing" : ""].join(" ");
+      const items = menuItems(r, mine, now);
+      if (S.menuOpen === r.id) menuHtml = `<div class="menu" role="menu" style="top:${top(vs) + 30}px">${items.map(([a, l, danger]) => `<button role="menuitem" data-act="${a}" data-v="${r.id}"${danger ? ' class="danger"' : ""}>${l}</button>`).join("")}</div>`;
       const label = mine && r.anon ? `${esc(r.display)} (나)` : mine ? `${esc(r.display)} (나)` : esc(r.display);
       return `<div class="${cls}" style="top:${top(vs)}px;height:${Math.max(slotPx, top(ve) - top(vs))}px">
         <strong>${label}</strong><span class="t">${fmtRange(r)}</span>
         ${r.status === "pending" ? `<span class="chip amber">밤샘 · 승인 대기</span>` : ""}
-        ${mine && r.endMs > now ? `<div class="acts">${r.startMs > now ? `<button data-act="edit" data-v="${r.id}">수정</button>` : ""}<button data-act="extend" data-v="${r.id}">연장</button><button data-act="cancel" data-v="${r.id}">취소</button></div>` : ""}
+        ${items.length && !editing ? `<button class="kebab" data-act="menu" data-v="${r.id}" aria-label="예약 메뉴" aria-haspopup="menu" aria-expanded="${S.menuOpen === r.id}">${I.dots}</button>` : ""}
       </div>`;
     }).join("");
     let sel = "";
     if (S.sel && S.sel.printer === p) {
-      const sTop = (S.sel.start - DAY_START) / SLOT * slotPx, sH = (Math.min(S.sel.end, DAY_END_VIEW) - S.sel.start) / SLOT * slotPx;
-      sel = `<div class="sel${sH < 40 ? " small" : ""}" style="top:${sTop}px;height:${sH}px"><span>${S.selWaitingEnd ? `${hm(S.sel.start)}부터 · 끝 칸을 누르세요` : `${hm(S.sel.start)} – ${hm(S.sel.end)}`}</span></div>`;
+      const sTop = (S.sel.start - DAY_START) / SLOT * slotPx, sH = (Math.min(S.sel.end, VIEW_END) - S.sel.start) / SLOT * slotPx;
+      sel = `<div class="sel${sH < 40 ? " small" : ""}" style="top:${sTop}px;height:${sH}px"><span>${S.selWaitingEnd ? `${hm(S.sel.start)}부터 · 끝 칸을 누르세요` : `${hm(S.sel.start)} – ${S.sel.end > 1440 ? "다음 날 " : ""}${hm(S.sel.end)}`}</span></div>`;
     }
-    return `<div class="tt-col${on ? "" : " off"}" style="height:${total * slotPx}px">${slots}${blocks}${sel}</div>`;
+    return `<div class="tt-col${on ? "" : " off"}" style="height:${total * slotPx}px"><div class="nextday" style="top:${nextTop}px"></div>${slots}${blocks}${sel}${menuHtml}</div>`;
   };
 
   const endMin = dayEndMin(ds);
-  const line = (min, cls, txt) => min >= DAY_START && min <= DAY_END_VIEW ? `<div class="hline ${cls}" style="top:${(min - DAY_START) / SLOT * slotPx}px"><span>${txt}</span></div>` : "";
+  const line = (min, cls, txt) => min >= DAY_START && min <= VIEW_END ? `<div class="hline ${cls}" style="top:${(min - DAY_START) / SLOT * slotPx}px"><span>${txt}</span></div>` : "";
   const nowD = new Date(), nowLine = ds === ymd(nowD) ? line(nowD.getHours() * 60 + nowD.getMinutes(), "now", "지금") : "";
 
-  const ph = p => `<div class="ph">프린터${p}<span class="dot ${S.printers["p" + p] ? "on" : "off"}" role="img" aria-label="${S.printers["p" + p] ? "사용 가능" : "사용 불가"}"></span></div>`;
+  const ph = p => { const on = S.printers["p" + p]; return `<div class="ph">프린터${p}<span class="dot ${on ? "on" : "off"}" role="img" aria-label="${on ? "사용 가능" : "사용 불가"}"></span>
+    ${isAdmin(S.profile) ? `<button class="switch green" role="switch" aria-checked="${on}" aria-label="프린터${p} 사용 가능 (관리자)" data-act="printerToggle" data-v="${p}" style="margin-left:auto;margin-right:12px"></button>` : ""}</div>`; };
   return `<div class="tt-wrap"><div class="tt-main">
       <div class="head">
         <button class="iconbtn" data-act="go" data-v="cal" aria-label="달력으로">${I.left}<span class="sr">달력</span></button>
@@ -286,6 +361,7 @@ function dayView() {
         <div class="tt-cols"><span></span>${ph(1)}${ph(2)}</div>
         <div class="tt-scroll"><div class="tt-grid">
           <div class="tt-gutter">${hours}</div>${col(1)}${col(2)}
+          <div class="nextline" style="top:${nextTop}px"><span>다음 날 · ${dateLabel(nextDs)}</span></div>
           ${line(endMin, "end", `종료 ${hm(endMin)}`)}${line(endMin + NIGHT_MARGIN, "night", `밤샘 ${hm(endMin + NIGHT_MARGIN)}`)}${nowLine}
         </div></div>
       </section>
@@ -299,7 +375,9 @@ function selCheck() {
   const sMs = msOf(ds, start), eMs = msOf(ds, end);
   if (!S.printers["p" + printer]) return { ok: false, msg: "사용할 수 없는 프린터예요.", kind: "err" };
   if (isWeekend(ds)) return { ok: false, msg: "주말에는 예약할 수 없어요.", kind: "err" };
+  if (isHoliday(ds)) return { ok: false, msg: `${S.daySet[ds]?.note || "휴일"}이라 예약할 수 없어요.`, kind: "err" };
   if (start < DAY_START) return { ok: false, msg: "06:00부터 예약할 수 있어요.", kind: "err" };
+  if (start >= 1440) return { ok: false, msg: "시작은 이 날짜 안에서 골라주세요. 다음 날 칸은 끝나는 시각으로만 쓸 수 있어요.", kind: "err" };
   if (eMs <= sMs) return { ok: false, msg: "끝나는 시각이 시작보다 뒤여야 해요.", kind: "err" };
   if (S.extendOnly) {
     const orig = S.dayRes.find(r => r.id === S.editingId);
@@ -322,7 +400,7 @@ function panelView() {
   const collapsed = !sel && !S.sheetOpen;
   return `<aside class="panel${collapsed ? " collapsed" : ""}" aria-label="예약창">
     <button class="sheet-handle" data-act="sheet" aria-label="예약창 펼치기/접기"></button>
-    <div class="between"><div><h2>${S.extendOnly ? "예약 연장" : S.editingId ? "예약 수정" : "예약하기"}</h2><p class="sub">${dateLabel(S.date)}</p></div>${S.editingId ? `<button class="btn" style="height:36px" data-act="editCancel">그만</button>` : ""}</div>
+    <div class="between"><div><h2>${S.extendOnly ? "예약 연장" : S.editingId ? "예약 수정" : "예약하기"}</h2><p class="sub">${dateLabel(S.date)}</p></div>${S.editingId ? `<button class="iconbtn" data-act="editCancel" aria-label="${S.extendOnly ? "연장" : "수정"} 그만하기">${I.x}</button>` : ""}</div>
     <div class="seg" role="group" aria-label="프린터">${pBtn(1)}${pBtn(2)}</div>
     <div class="row2">
       <label class="field">시작<input type="time" step="600" min="06:00" data-input="start" value="${sel ? hm(sel.start) : ""}" ${S.extendOnly ? "disabled" : ""}></label>
@@ -336,15 +414,82 @@ function panelView() {
     </div>
     <div class="status ${chk.kind}">${esc(chk.msg)}</div>
     <div class="caution"><strong style="color:var(--ink)">주의사항</strong><ul>${RULES.slice(0, 3).map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
-    <button class="btn primary block grow" data-act="reserve" ${chk.ok && !S.busy ? "" : "disabled"}>${S.busy ? "저장 중…" : sel ? S.extendOnly ? `${hm(sel.end)}까지 연장` : `${hm(sel.start)} – ${hm(sel.end)} ${S.editingId ? "으로 수정" : "예약하기"}` : "예약하기"}</button>
+    <button class="btn primary block grow" data-act="reserve" ${chk.ok && !S.busy ? "" : "disabled"}>${S.busy ? "저장 중…" : sel ? S.extendOnly ? `${sel.end > 1440 ? "다음 날 " : ""}${hm(sel.end)}까지 연장` : `${hm(sel.start)} – ${sel.end > 1440 ? "다음 날 " : ""}${hm(sel.end)} ${S.editingId ? "으로 수정" : "예약하기"}` : "예약하기"}</button>
   </aside>`;
 }
 function firstOnPrinter() { return S.printers.p1 ? 1 : S.printers.p2 ? 2 : 1; }
 
+/* ---------- 메시지 (2단계: 관리자 알림만, 3단계에서 대화로 확장) ---------- */
+function notesView() {
+  const items = S.notes.map(n => {
+    const r = S.myLive.get(n.resId) || S.myRes.get(n.resId);
+    const when = n.createdMs ? new Date(n.createdMs) : null;
+    return `<div class="it"><span class="grow"><strong>관리자</strong> · ${esc(n.text)}
+      ${r ? `<br><span style="color:var(--muted);font-size:12px">프린터${r.printer} · ${dateLabel(ymd(new Date(r.startMs)))} ${fmtRange(r)}</span>` : ""}</span>
+      ${when ? `<span style="color:var(--muted);font-size:12px;flex:none">${when.getMonth() + 1}/${when.getDate()} ${hm(when.getHours() * 60 + when.getMinutes())}</span>` : ""}</div>`;
+  }).join("");
+  return `<div class="head"><h1>메시지</h1></div><div class="me-page"><section class="card" style="max-width:720px">
+    <h1 style="font-size:18px">관리자 알림</h1><p>내 예약이 승인·취소·중지·복구되면 여기에 와요. 1:1 대화는 3단계에서 생겨요.</p>
+    <div class="list">${items || `<p class="empty">아직 받은 알림이 없어요.</p>`}</div></section></div>`;
+}
+
+/* ---------- 관리자 ---------- */
+function adminCount() {
+  const p = S.profile; if (!isAdmin(p)) return 0;
+  return S.admin.pending.length + (isTeacherAdmin(p) ? S.admin.teachers.filter(t => !t.approved && !t.rejected).length : 0);
+}
+function adminView() {
+  const p = S.profile, T = isTeacherAdmin(p);
+  const pend = S.admin.pending.map(r => `<div class="it amber"><span class="grow"><strong>${esc(r.display)}</strong> · 프린터${r.printer}<br>
+      <span style="font-size:13px">${dateLabel(ymd(new Date(r.startMs)))} ${fmtRange(r)}</span></span>
+      ${T ? `<button class="btn" data-act="reject" data-v="${r.id}">거절</button><button class="btn primary" data-act="approve" data-v="${r.id}">승인</button>` : `<span class="hint">선생님 승인 대기</span>`}</div>`).join("");
+  const waitT = S.admin.teachers.filter(t => !t.approved && !t.rejected).map(t => `<div class="it"><span class="grow"><strong>${esc(t.name)} 쌤</strong> 가입 신청</span>
+      <button class="btn" data-act="teacherReject" data-v="${t.uid}">거절</button><button class="btn primary" data-act="teacherApprove" data-v="${t.uid}">승인</button></div>`).join("");
+  const today = ymd(new Date());
+  const days = Object.entries(S.daySet).filter(([d]) => d >= today).sort().map(([d, v]) => `<div class="it"><span class="grow"><strong>${dateLabel(d)}</strong>
+      ${v.type === "holiday" ? `<span class="tag">휴일</span>` : `<span class="tag short">단축 · 일과 종료 ${hm(v.endMin)}</span>`} ${esc(v.note || "")}</span>
+      <button class="btn" style="height:36px" data-act="dayDel" data-v="${d}">삭제</button></div>`).join("");
+  const adminT = S.admin.teachers.filter(t => t.adminTeacher);
+  const others = S.admin.teachers.filter(t => t.approved && !t.adminTeacher);
+  const sa = S.admin.studentAdmins;
+  return `<div class="head"><h1>관리자</h1><span class="chip" style="background:var(--accent-soft);color:var(--accent-ink)">${p.creator ? "제작자" : p.adminTeacher ? "선생님 관리자" : "학생 관리자"}로 보는 중</span></div>
+  <div class="me-page admin-grid">
+    <section class="card"><h1 style="font-size:17px">밤샘 승인 대기 ${S.admin.pending.length ? `<span class="badge static">${S.admin.pending.length}</span>` : ""}</h1>
+      <div class="list">${pend || `<p class="empty">승인할 예약이 없어요.</p>`}</div></section>
+
+    ${T ? `<section class="card"><h1 style="font-size:17px">선생님 가입 승인</h1><div class="list">${waitT || `<p class="empty">신청이 없어요.</p>`}</div></section>` : ""}
+
+    <section class="card"><h1 style="font-size:17px">휴일 · 단축일</h1>
+      <form class="list" data-form="day">
+        <div class="row2"><label class="field">날짜<input type="date" name="date" required min="${today}"></label>
+          <label class="field">종류<select name="type"><option value="short">단축 (일과 종료 변경)</option><option value="holiday">휴일 (예약 막기)</option></select></label></div>
+        <div class="row2"><label class="field">단축일 일과 종료<input type="time" name="end" step="600" value="12:20"></label>
+          <label class="field">메모<input name="note" maxlength="20" placeholder="예: 기말고사"></label></div>
+        <button class="btn primary" type="submit">추가</button>
+        <p class="hint" style="margin:0">휴일로 지정하면 그날 시작하는 예약은 취소되고, 단축일로 바뀌어 밤샘이 된 예약은 승인 대기로 바뀌어요. 주말은 자동으로 막혀요.</p>
+      </form>
+      <div class="list">${days}</div></section>
+
+    <section class="card"><h1 style="font-size:17px">관리자 정보</h1>
+      <p>안내 화면에서 모든 사용자에게 보여요.</p>
+      <div class="it" style="flex-wrap:wrap"><span class="grow"><span class="hint">선생님 관리자</span><br><strong>${adminT.map(t => esc(t.name) + " 쌤").join(", ") || "아직 없음"}</strong> · ${esc(S.adminInfo.teacherPlace || "위치 미입력")}</span></div>
+      ${T ? `<form class="row2" data-form="place"><label class="field">선생님 위치<input name="place" maxlength="30" value="${esc(S.adminInfo.teacherPlace || "")}" placeholder="2층 1교무실"></label><button class="btn" type="submit" style="align-self:end">저장</button></form>
+      <form class="row2" data-form="transfer"><label class="field">관리자 권한 넘겨주기 (선생님에게만)<select name="uid" required><option value="">선생님 선택</option>${others.map(t => `<option value="${t.uid}">${esc(t.name)} 쌤</option>`).join("")}</select></label>
+        <button class="btn" type="submit" style="align-self:end">넘겨주기</button></form>` : ""}
+      <div class="it"><span class="grow"><span class="hint">학생 관리자 (기장)</span><br><strong>${sa.map(u => `${esc(u.name)} · ${splitNo(u.studentNo)}`).join(", ") || "아직 없음"}</strong></span>
+        ${T && sa.length ? `<button class="btn" style="height:36px" data-act="saClear">해제</button>` : ""}</div>
+      ${T ? `<form class="row2" data-form="sa"><label class="field">기장 지정 (학번 4자리)<input name="no" inputmode="numeric" pattern="[1-3][0-9][0-9]{2}" maxlength="4" required placeholder="2315"></label>
+        <button class="btn" type="submit" style="align-self:end">지정</button></form>` : ""}
+    </section>
+  </div>`;
+}
+
 /* ---------- 내 정보 ---------- */
 function meView() {
   const p = S.profile, st = p.role === "student";
-  const mine = [...S.myRes.entries()].map(([id, r]) => ({ id, ...r })).filter(r => r.endMs > Date.now()).sort((a, b) => a.startMs - b.startMs);
+  const STATUS = { confirmed: "", pending: " · 승인 대기", cancelled: " · 취소됨", rejected: " · 거절됨", pushed: " · 밀려남", suspended: " · 프린터 중지로 보류" };
+  const mine = [...S.myRes.entries()].map(([id, r]) => ({ id, ...r, ...(S.myLive.get(id) || {}) }))
+    .filter(r => r.endMs > Date.now()).sort((a, b) => a.startMs - b.startMs);
   const roles = [p.creator && "제작자", p.adminTeacher && "선생님 관리자", p.studentAdmin && "학생 관리자"].filter(Boolean).join(" · ");
   return `<div class="head"><h1>내 정보</h1></div><div class="me-page" style="display:flex;flex-direction:column;gap:16px">
     <form class="card" data-form="profile">
@@ -355,7 +500,7 @@ function meView() {
       <button class="btn primary" type="submit">저장</button>
     </form>
     <section class="card"><h1 style="font-size:18px">다가오는 내 예약</h1>
-      <div class="list">${mine.length ? mine.map(r => `<div class="it"><span class="grow"><strong>프린터${r.printer}</strong> · ${dateLabel(ymd(new Date(r.startMs)))} ${fmtRange(r)}${r.anon ? " · 익명" : ""}</span>
+      <div class="list">${mine.length ? mine.map(r => `<div class="it"><span class="grow"><strong>프린터${r.printer}</strong> · ${dateLabel(ymd(new Date(r.startMs)))} ${fmtRange(r)}${r.anon ? " · 익명" : ""}${STATUS[r.status] || ""}</span>
         <button class="btn" style="height:36px" data-act="openDay" data-v="${ymd(new Date(r.startMs))}">보기</button></div>`).join("") : `<p class="empty">예약이 없어요.</p>`}</div>
     </section>
     <button class="btn" data-act="logout" style="max-width:520px">로그아웃</button>
@@ -364,8 +509,11 @@ function meView() {
 
 /* ============ 동작 ============ */
 document.addEventListener("click", async (e) => {
-  const el = e.target.closest("[data-act]"); if (!el) return;
+  const el = e.target.closest("[data-act]");
+  if (S.menuOpen && (!el || el.dataset.act !== "menu")) { S.menuOpen = null; if (!el) { render(); return; } }
+  if (!el) return;
   const act = el.dataset.act, v = el.dataset.v;
+  if (act === "menu") { S.menuOpen = S.menuOpen === v ? null : v; render(); return; }
   try {
     if (act === "login") await signInWithPopup(auth, new GoogleAuthProvider());
     else if (act === "logout") await signOut(auth);
@@ -397,12 +545,25 @@ document.addEventListener("click", async (e) => {
     }
     else if (act === "editCancel") { S.editingId = null; S.extendOnly = false; S.sel = null; render(); }
     else if (act === "cancel") { if (confirm("이 예약을 취소할까요?")) await cancelRes(v); }
+    else if (act === "approve") { await approveRes(v); }
+    else if (act === "reject") { const why = prompt("거절 사유 (예약자에게 전달돼요)"); if (why !== null) await adminRemove(v, "rejected", `밤샘 출력이 거절됐어요.${why.trim() ? " 사유: " + why.trim() : ""}`); }
+    else if (act === "push") {
+      const why = prompt("밀어내는 사유를 꼭 적어주세요 (예약자에게 전달돼요)");
+      if (why === null) return; if (!why.trim()) { toast("사유를 적어야 밀어낼 수 있어요"); return; }
+      await adminRemove(v, "pushed", `관리자가 예약을 밀어냈어요. 사유: ${why.trim()}`, { reason: why.trim() });
+    }
+    else if (act === "printerToggle") await printerToggle(Number(v));
+    else if (act === "teacherApprove") { await updateDoc(doc(db, "users", v), { approved: true }); toast("승인했어요"); }
+    else if (act === "teacherReject") { if (confirm("이 선생님 신청을 거절할까요?")) await updateDoc(doc(db, "users", v), { rejected: true }); }
+    else if (act === "dayDel") { if (confirm(`${dateLabel(v)} 설정을 지울까요? (이미 취소된 예약은 돌아오지 않아요)`)) await deleteDoc(doc(db, "daySettings", v)); }
+    else if (act === "saClear") { const b = writeBatch(db); S.admin.studentAdmins.forEach(u => b.update(doc(db, "users", u.uid), { studentAdmin: false })); await b.commit(); toast("기장 지정을 해제했어요"); }
   } catch (err) { console.error(err); toast(err.message || "문제가 생겼어요. 다시 시도해 주세요."); S.busy = false; render(); }
 });
 
 function onSlot(p, min) {
   if (S.extendOnly && S.sel) { if (p === S.sel.printer && min + SLOT > S.sel.start) { S.sel.end = min + SLOT; render(); } return; }
   if (!S.sel || S.sel.printer !== p || !S.selWaitingEnd) {
+    if (min >= 1440) { toast("다음 날 칸은 끝나는 시각으로만 골라요. 먼저 오늘 칸에서 시작을 누르세요."); return; }
     S.sel = { printer: p, start: min, end: min + SLOT }; S.selWaitingEnd = true;
   } else {
     if (min >= S.sel.start) S.sel.end = min + SLOT; else { S.sel.start = min; }
@@ -434,6 +595,29 @@ document.addEventListener("submit", async (e) => {
       await setDoc(doc(db, "users", S.user.uid), prof);
       S.profile = (await getDoc(doc(db, "users", S.user.uid))).data();
       startListeners(); render();
+    } else if (f.dataset.form === "day") {
+      await saveDaySetting(data.date, data.type, data.type === "short" ? toMin(data.end) : null, (data.note || "").trim());
+      f.reset();
+    } else if (f.dataset.form === "place") {
+      await setDoc(doc(db, "settings", "admins"), { teacherPlace: data.place.trim() }, { merge: true }); toast("저장했어요");
+    } else if (f.dataset.form === "transfer") {
+      const t = S.admin.teachers.find(x => x.uid === data.uid); if (!t) return;
+      if (!confirm(`${t.name} 쌤에게 선생님 관리자 권한을 넘길까요? 지금 관리자 선생님은 일반 선생님이 돼요.`)) return;
+      const b = writeBatch(db);
+      S.admin.teachers.filter(x => x.adminTeacher).forEach(x => b.update(doc(db, "users", x.uid), { adminTeacher: false }));
+      b.update(doc(db, "users", t.uid), { adminTeacher: true, approved: true });
+      await b.commit(); toast("권한을 넘겼어요");
+    } else if (f.dataset.form === "sa") {
+      const found = await getDocs(query(collection(db, "users"), where("studentNo", "==", data.no.trim())));
+      const st = found.docs.filter(d => d.data().role === "student");
+      if (!st.length) { toast("그 학번으로 가입한 학생이 없어요"); return; }
+      if (st.length > 1) { toast("같은 학번이 여러 명이에요. 학번을 먼저 정리해 주세요"); return; }
+      const u = st[0].data();
+      if (!confirm(`${u.name} (${splitNo(u.studentNo)})을 기장으로 지정할까요? 기존 기장은 해제돼요.`)) return;
+      const b = writeBatch(db);
+      S.admin.studentAdmins.forEach(x => b.update(doc(db, "users", x.uid), { studentAdmin: false }));
+      b.update(doc(db, "users", st[0].id), { studentAdmin: true });
+      await b.commit(); toast("기장을 지정했어요"); f.reset();
     } else if (f.dataset.form === "profile") {
       const upd = { name: data.name.trim() };
       if (S.profile.role === "student") upd.studentNo = data.studentNo.trim();
@@ -467,7 +651,7 @@ async function reserve() {
     tx.set(resRef, {
       printer, startMs, endMs, days,
       display: S.anon ? "익명" : real, anon: S.anon,
-      status: chk.night ? "pending" : "confirmed", createdAt: serverTimestamp()
+      status: chk.night ? "pending" : "confirmed", vip: isVip(S.profile), createdAt: serverTimestamp()
     });
     tx.set(doc(db, "reservations", resRef.id, "private", "owner"), { uid: S.user.uid, realName: real });
     tx.set(doc(db, "users", S.user.uid, "myReservations", resRef.id), { printer, startMs, endMs, anon: S.anon });
@@ -524,6 +708,122 @@ async function cancelRes(id) {
     refs.forEach((x, i) => { if (locks[i].exists()) tx.set(x, { items: (locks[i].data().items || []).filter(it => it.id !== id) }); });
   });
   toast("예약을 취소했어요");
+}
+
+/* ============ 2단계: 관리자 동작 ============ */
+function noteRef() { return doc(collection(db, "resNotes")); }
+function noteData(resId, text) { return { resId, text, createdMs: Date.now(), createdAt: serverTimestamp() }; }
+function lockKey(printer, day) { return `p${printer}_${day}`; }
+
+// 밤샘 승인
+async function approveRes(id) {
+  const b = writeBatch(db);
+  b.update(doc(db, "reservations", id), { status: "confirmed", approvedAt: serverTimestamp() });
+  b.set(noteRef(), noteData(id, "밤샘 출력이 승인됐어요."));
+  await b.commit(); toast("승인했어요");
+}
+
+// 관리자가 예약을 없앨 때 (거절, 밀어내기, 휴일 지정): 잠금에서 빼고 상태 바꾸고 알림
+async function adminRemove(id, status, text, extra = {}) {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, "reservations", id);
+    const snap = await tx.get(ref);
+    if (!snap.exists() || !["confirmed", "pending"].includes(snap.data().status)) throw new Error("이미 처리된 예약이에요.");
+    const r = snap.data();
+    const refs = r.days.map(d => doc(db, "locks", lockKey(r.printer, d)));
+    const locks = await Promise.all(refs.map(x => tx.get(x)));
+    tx.update(ref, { status, cancelledAt: serverTimestamp(), ...extra });
+    refs.forEach((x, i) => { if (locks[i].exists()) tx.set(x, { items: (locks[i].data().items || []).filter(it => it.id !== id) }); });
+    tx.set(noteRef(), noteData(id, text));
+  });
+  toast("처리했어요");
+}
+
+// 프린터 켜고 끄기
+async function printerToggle(p) {
+  const on = S.printers["p" + p];
+  if (on) {
+    const why = prompt(`프린터${p}를 사용 불가로 바꿔요.\n앞으로 잡힌 예약은 모두 취소되고 예약자에게 메시지가 가요.\n다시 켜면 아직 시작 안 한 예약과 30분 넘게 남은 진행 중 예약은 복구돼요.\n\n예약자에게 보낼 사유:`);
+    if (why === null) return;
+    await printerOff(p, why.trim());
+  } else {
+    await printerOn(p);
+  }
+}
+async function printerOff(p, why) {
+  const now = Date.now();
+  const all = await getDocs(query(collection(db, "reservations"), where("printer", "==", p)));
+  const targets = all.docs.filter(d => ["confirmed", "pending"].includes(d.data().status) && d.data().endMs > now).map(d => d.id);
+  await runTransaction(db, async (tx) => {
+    const snaps = await Promise.all(targets.map(id => tx.get(doc(db, "reservations", id))));
+    const live = snaps.filter(sn => sn.exists() && ["confirmed", "pending"].includes(sn.data().status));
+    const keys = [...new Set(live.flatMap(sn => sn.data().days.map(d => lockKey(p, d))))];
+    const locks = await Promise.all(keys.map(k => tx.get(doc(db, "locks", k))));
+    const ids = new Set(live.map(sn => sn.id));
+    live.forEach(sn => {
+      tx.update(sn.ref, { status: "suspended", prevStatus: sn.data().status, suspendedAt: serverTimestamp() });
+      tx.set(noteRef(), noteData(sn.id, `프린터${p}가 사용 불가로 바뀌어 예약이 취소됐어요.${why ? " 사유: " + why : ""} 다시 사용 가능해지면 자동으로 복구돼요.`));
+    });
+    keys.forEach((k, i) => { if (locks[i].exists()) tx.set(doc(db, "locks", k), { items: (locks[i].data().items || []).filter(it => !ids.has(it.id)) }); });
+    tx.set(doc(db, "settings", "printers"), { ["p" + p]: false }, { merge: true });
+  });
+  toast(`프린터${p}를 껐어요 (예약 ${targets.length}건 중지)`);
+}
+async function printerOn(p) {
+  const T = Date.now();
+  const all = await getDocs(query(collection(db, "reservations"), where("printer", "==", p)));
+  const targets = all.docs.filter(d => d.data().status === "suspended").map(d => d.id);
+  let restored = 0;
+  await runTransaction(db, async (tx) => {
+    restored = 0;
+    const snaps = (await Promise.all(targets.map(id => tx.get(doc(db, "reservations", id))))).filter(sn => sn.exists() && sn.data().status === "suspended");
+    const keys = [...new Set(snaps.flatMap(sn => sn.data().days.map(d => lockKey(p, d))))];
+    const lockSnaps = await Promise.all(keys.map(k => tx.get(doc(db, "locks", k))));
+    const lists = Object.fromEntries(keys.map((k, i) => [k, lockSnaps[i].exists() ? lockSnaps[i].data().items || [] : []]));
+    snaps.sort((a, b) => a.data().startMs - b.data().startMs).forEach(sn => {
+      const r = sn.data();
+      // 복구 규칙: 아직 시작 안 했으면 복구 / 진행 중이면 30분 넘게 남았을 때만 / 끝났으면 복구 안 함
+      const ok = r.startMs >= T || (r.startMs < T && r.endMs - T > 30 * MIN);
+      const myKeys = r.days.map(d => lockKey(p, d));
+      const clash = myKeys.some(k => lists[k].some(it => it.s < r.endMs && it.e > r.startMs));
+      if (ok && !clash) {
+        myKeys.forEach(k => lists[k].push({ id: sn.id, s: r.startMs, e: r.endMs }));
+        tx.update(sn.ref, { status: r.prevStatus || "confirmed", restoredAt: serverTimestamp() });
+        tx.set(noteRef(), noteData(sn.id, `프린터${p}가 다시 사용 가능해져서 예약이 복구됐어요.`));
+        restored++;
+      } else {
+        tx.update(sn.ref, { status: "cancelled", cancelledAt: serverTimestamp() });
+        tx.set(noteRef(), noteData(sn.id, `프린터${p}가 다시 켜졌지만, 남은 시간이 30분 이하라 예약은 복구되지 않았어요.`));
+      }
+    });
+    keys.forEach(k => tx.set(doc(db, "locks", k), { items: lists[k] }));
+    tx.set(doc(db, "settings", "printers"), { ["p" + p]: true }, { merge: true });
+  });
+  toast(`프린터${p}를 켰어요 (예약 ${restored}건 복구)`);
+}
+
+// 휴일·단축일 저장 + 기존 예약 정리
+async function saveDaySetting(date, type, endMin, note) {
+  if (!date) return;
+  await setDoc(doc(db, "daySettings", date), type === "holiday" ? { type, note } : { type, endMin, note });
+  const found = await getDocs(query(collection(db, "reservations"), where("days", "array-contains", date)));
+  const startsThatDay = found.docs.map(d => ({ id: d.id, ...d.data() }))
+    .filter(r => ["confirmed", "pending"].includes(r.status) && ymd(new Date(r.startMs)) === date);
+  let n = 0;
+  if (type === "holiday") {
+    for (const r of startsThatDay) { await adminRemove(r.id, "cancelled", `${dateLabel(date)}이 휴일(${note || "휴일"})로 지정되어 예약이 취소됐어요.`); n++; }
+    toast(`휴일로 지정했어요${n ? ` (예약 ${n}건 취소)` : ""}`);
+  } else {
+    const limit = msOf(date, endMin + NIGHT_MARGIN);
+    const b = writeBatch(db);
+    startsThatDay.filter(r => r.status === "confirmed" && r.endMs > limit).forEach(r => {
+      b.update(doc(db, "reservations", r.id), { status: "pending" });
+      b.set(noteRef(), noteData(r.id, `${dateLabel(date)}이 단축일(일과 종료 ${hm(endMin)})로 바뀌어 예약이 밤샘 출력이 됐어요. 선생님 승인을 기다려요.`));
+      n++;
+    });
+    if (n) await b.commit();
+    toast(`단축일로 지정했어요${n ? ` (예약 ${n}건 승인 대기로 변경)` : ""}`);
+  }
 }
 
 // 1분마다 지금 선/지난 칸 갱신

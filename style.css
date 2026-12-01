@@ -171,3 +171,41 @@ a{color:var(--accent);text-decoration:none}
   .panel .caution{display:none}
   .me-page{padding:0 12px 24px}
 }
+
+/* ---------- 시간 칸 | 프린터 칸 사이 얇은 선 (프린터끼리는 2px, 여기는 1px) ---------- */
+.tt-cols > span + .ph{border-left:1px solid var(--line2)}
+.tt-gutter + .tt-col{border-left:1px solid var(--line2)}
+
+/* ---------- 2단계: 관리자·휴일 ---------- */
+.tag{display:inline-block;font-size:10px;font-weight:700;color:var(--muted);background:#E1E4EA;padding:1px 6px;border-radius:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.tag.short{color:var(--amber-ink);background:var(--amber-soft)}
+.switch.green[aria-checked="true"]{background:rgba(23,178,106,.85)}
+.switch.green[aria-checked="false"]{background:rgba(240,68,56,.8)}
+.badge.static{position:static;display:inline-flex;vertical-align:middle;margin-left:4px}
+.it.amber{background:var(--amber-soft);border:1px dashed var(--amber)}
+.list .it .btn{height:38px;padding:0 12px;font-size:14px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.hint{font-size:13px;color:var(--muted)}
+.admin-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;align-items:start}
+.admin-grid .card{max-width:none}
+@media (orientation: portrait), (max-width: 760px){ .admin-grid{grid-template-columns:1fr} .row2{grid-template-columns:1fr} }
+
+/* ---------- 예약 칸 ⋮ 메뉴 ---------- */
+.blk{padding-right:36px}
+.kebab{position:absolute;top:4px;right:4px;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:inherit;display:flex;align-items:center;justify-content:center}
+.kebab:hover,.kebab[aria-expanded="true"]{background:rgba(16,24,40,.08)}
+.menu{position:absolute;right:10px;z-index:6;min-width:140px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 32px rgba(16,24,40,.18);padding:6px;display:flex;flex-direction:column}
+.menu button{height:40px;border:0;background:transparent;text-align:left;padding:0 12px;border-radius:8px;font-size:14px}
+.menu button:hover{background:#F0F2F5}
+.menu button.danger{color:#B42318}
+/* 수정·연장 중인 내 예약: 흐리게, 눌러도 아래 10분 칸이 눌림 */
+.blk.editing{opacity:.35;pointer-events:none;border-style:dashed}
+.kebab{height:min(30px, calc(100% - 4px))}
+
+/* ---------- 다음 날 부분 (밤샘 끝나는 시각 고르기용, 흐리게) ---------- */
+.nextday{position:absolute;left:0;right:0;bottom:0;background:rgba(236,238,242,.55);pointer-events:none}
+.slot.nx:hover{background:rgba(43,91,224,.10)}
+.tt-gutter span.nx{opacity:.5}
+.nextline{position:absolute;left:0;right:0;border-top:2px solid var(--line2);pointer-events:none;z-index:3}
+.nextline span{position:absolute;left:72px;top:4px;font-size:11px;font-weight:700;color:var(--muted);background:#fff;border:1px solid var(--line2);padding:2px 8px;border-radius:6px}
+@media (orientation: portrait), (max-width: 760px){ .nextline span{left:56px} }
