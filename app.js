@@ -716,7 +716,7 @@ function noticeView() {
   const fresh = ms => Date.now() - ms < 3 * 86400000;
   const editing = S.noticeEdit; // null | "new" | id
   const cur = editing && editing !== "new" ? list.find(n => n.id === editing) : null;
-  const form = editing ? `<form class="card notice-form" data-form="notice">
+  const form = editing ? `<form class="card notice-form" data-form="notice" novalidate>
       <strong style="font-size:15px">${cur ? "공지 수정" : "새 공지"}</strong>
       <label class="field">제목<input name="title" required maxlength="60" value="${esc(cur?.title || "")}"></label>
       <label class="field">내용<textarea name="body" class="ta" rows="5" maxlength="2000" required>${esc(cur?.body || "")}</textarea></label>
@@ -1044,6 +1044,9 @@ document.addEventListener("submit", async (e) => {
       b.set(doc(db, "settings", "admins"), { saName: u.name, saNo: u.studentNo }, { merge: true });
       await b.commit(); toast("기장을 지정했어요"); f.reset();
     } else if (f.dataset.form === "notice") {
+      // 빈 칸이면 어디가 비었는지 바로 알려주기 (브라우저 기본 경고는 화면 밖에 떠서 안 보였음)
+      if (!data.title.trim()) { toast("제목을 입력해 주세요"); f.elements.title.focus(); f.elements.title.classList.add("bad"); return; }
+      if (!data.body.trim()) { toast("내용을 입력해 주세요"); f.elements.body.focus(); f.elements.body.classList.add("bad"); return; }
       const body = { title: data.title.trim(), body: data.body.trim(), pinned: !!data.pinned };
       if (S.noticeEdit && S.noticeEdit !== "new") await updateDoc(doc(db, "notices", S.noticeEdit), body);
       else await addDoc(collection(db, "notices"), { ...body, author: displayName(S.profile), createdMs: Date.now() });
