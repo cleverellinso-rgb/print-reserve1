@@ -209,3 +209,125 @@ a{color:var(--accent);text-decoration:none}
 .nextline{position:absolute;left:0;right:0;border-top:2px solid var(--line2);pointer-events:none;z-index:3}
 .nextline span{position:absolute;left:72px;top:4px;font-size:11px;font-weight:700;color:var(--muted);background:#fff;border:1px solid var(--line2);padding:2px 8px;border-radius:6px}
 @media (orientation: portrait), (max-width: 760px){ .nextline span{left:56px} }
+
+/* ---------- 입력칸이 카드 밖으로 넘치지 않게 ---------- */
+.field{min-width:0}
+.field input,.field select{width:100%;min-width:0;box-sizing:border-box}
+.row2{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+
+/* ---------- 관리자: 4칸 고정, 칸 안에서 스크롤 ---------- */
+.admin-page{flex:1;min-height:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:0 24px 20px}
+.admin-page .card{max-width:none;min-height:0;padding:20px;gap:12px;overflow:hidden}
+.admin-page .card > h1{font-size:17px;flex:none}
+.admin-page .card .scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px;margin:0 -6px;padding:0 6px}
+.admin-page .row2{grid-template-columns:minmax(0,1fr)}
+.admin-page .it{flex-wrap:wrap}
+@media (orientation: portrait), (max-width: 760px){
+  .admin-page{display:flex;flex-direction:column;overflow-y:auto;padding:0 12px 24px}
+  .admin-page .card{max-height:70dvh;flex:none}
+}
+
+/* ---------- 3단계: 대기자 목록 ---------- */
+.chip{border:0}
+button.chip{cursor:pointer}
+.waitpop{min-width:280px;max-width:320px;padding:10px;gap:6px}
+.wp-head{display:flex;flex-direction:column;gap:2px;padding:4px 6px 8px;border-bottom:1px solid var(--line)}
+.wp-head span{font-size:11px;color:var(--muted)}
+.wp-row{display:flex;align-items:center;gap:8px;padding:6px}
+.wp-row .grow{flex:1;min-width:0;font-size:13px}
+.wp-row .btn{height:34px;padding:0 10px;font-size:13px}
+.wp-n{width:22px;height:22px;border-radius:11px;background:#F0F2F5;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+.panel .btn.block + .btn.block{margin-top:-8px}
+
+/* ---------- 3단계: 메시지 ---------- */
+.msg-page{flex:1;min-height:0;display:flex;gap:16px;padding:0 24px 20px}
+.rooms{width:300px;flex:none;display:flex;flex-direction:column;gap:6px;overflow-y:auto}
+.room{position:relative;text-align:left;border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px 14px;display:flex;flex-direction:column;gap:2px}
+.room strong{font-size:14px}
+.room span{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.room.on{border-color:var(--accent);background:#F7F9FF}
+.room .ud{position:absolute;top:12px;right:12px;width:8px;height:8px;border-radius:4px;background:var(--danger)}
+.chat{flex:1;min-width:0;display:flex;flex-direction:column;background:#fff;border:1px solid var(--line);border-radius:16px;overflow:hidden;position:relative}
+.chat-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);min-height:56px}
+.chat-head .grow{flex:1;min-width:0}
+.chat-head .back{display:none}
+.anon-tg{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10px;font-weight:700;color:var(--muted)}
+.anon-tg .switch{width:44px;height:26px}
+.anon-tg .switch::after{width:20px;height:20px}
+.anon-bar{background:#EEF2FF;color:var(--accent-ink);font-size:12px;padding:8px 16px}
+.chat-body{flex:1;min-height:0;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+.bub{align-self:flex-start;max-width:78%;background:#fff;border:1px solid var(--line);border-radius:14px 14px 14px 4px;padding:8px 12px;display:flex;flex-direction:column;gap:4px;font-size:14px;line-height:1.5}
+.bub.me{align-self:flex-end;background:var(--accent);border-color:var(--accent);color:#fff;border-radius:14px 14px 4px 14px}
+.bub.special{border-color:#F7C48B;background:#FFFBF5}
+.bub.me.special{background:var(--accent)}
+.bub .who{font-size:11px;font-weight:700;color:var(--muted)}
+.bub .tagline{font-size:11px;font-weight:700;color:var(--wait)}
+.bub.me .tagline{color:#fff;opacity:.85}
+.bub .tm{font-size:10px;opacity:.7;align-self:flex-end}
+.bub .qa{display:flex;gap:6px;margin-top:4px}
+.bub .qa .btn{height:36px;font-size:13px;padding:0 12px}
+.chat-input{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
+.chat-input .grow{flex:1;display:flex}
+.chat-input input{flex:1;height:44px;border:1px solid var(--line2);border-radius:22px;padding:0 16px;font-size:15px}
+.ta{border:1px solid var(--line2);border-radius:10px;padding:10px 12px;font-size:15px;resize:vertical;color:var(--ink)}
+@media (orientation: portrait), (max-width: 760px){
+  .msg-page{padding:0 8px 8px}
+  .rooms{width:100%}
+  .msg-page .chat{display:none}
+  .msg-page.in-room .rooms{display:none}
+  .msg-page.in-room .chat{display:flex}
+  .chat-head .back{display:inline-flex}
+}
+
+/* ---------- 3단계: 내 정보 ---------- */
+.me-wrap{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+.me-head{display:flex;align-items:center;gap:14px;padding:20px 24px;background:#fff;border-bottom:1px solid var(--line)}
+.me-head h1{margin:0;font-size:20px}
+.me-head .grow{flex:1;min-width:0}
+.me-head .avatar{width:48px;height:48px;border-radius:24px;background:var(--accent-soft);color:var(--accent);display:flex;align-items:center;justify-content:center;flex:none}
+.me-head .btn{height:40px}
+.me-head .me-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.me-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px 24px 20px}
+.me-cal,.me-day{background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:8px;min-height:0}
+.me-day{overflow-y:auto}
+.me-day h2{margin:0;font-size:17px}
+.me-cal .wd,.mgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.me-cal .wd span{text-align:center;font-size:12px;color:var(--muted)}
+.mgrid{flex:1;grid-auto-rows:minmax(56px,1fr)}
+.mday{border:1px solid var(--line);background:#fff;border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:3px;text-align:left;min-width:0;overflow:hidden}
+.mday .n{font-size:13px;font-weight:700}
+.mday.other .n{color:#9AA1AD}
+.mday.today{border-color:var(--accent)}
+.mday.sel{background:var(--accent-soft);border:2px solid var(--accent)}
+.pill{display:block;font-size:10px;font-weight:700;padding:1px 5px;border-radius:5px;background:var(--accent);color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill.p{background:var(--amber-soft);color:var(--amber-ink)}
+.pill.w{background:#fff;color:var(--wait);border:1px dashed var(--wait)}
+.pill.x{background:#ECEEF2;color:#9AA1AD;text-decoration:line-through}
+.mday .more{font-size:10px;color:var(--muted)}
+.legend-row{display:flex;gap:6px;flex-wrap:wrap}
+.legend-row .pill{display:inline-block}
+.it.wait{border-style:dashed}
+.sheet-back{position:absolute;inset:0;background:rgba(16,24,40,.3);z-index:9}
+.settings{position:absolute;top:12px;right:12px;width:360px;max-width:calc(100% - 24px);background:#fff;border-radius:16px;box-shadow:0 16px 40px rgba(16,24,40,.22);padding:18px 20px;display:flex;flex-direction:column;gap:18px;z-index:10}
+.settings h2{margin:0;font-size:18px}
+.linkbtn{border:0;background:transparent;padding:8px 0;font-size:15px;text-align:left;align-self:flex-start}
+.linkbtn.danger{color:#D92D20}
+@media (orientation: portrait), (max-width: 760px){
+  .me-head{padding:14px 12px;flex-wrap:wrap}
+  .me-head.editing .me-fields{order:3;width:100%;flex-basis:100%}
+  .me-body{display:flex;flex-direction:column;overflow-y:auto;padding:12px 8px}
+  .me-cal{flex:none}
+  .mgrid{grid-auto-rows:minmax(52px,auto)}
+  .me-day{flex:none;overflow:visible}
+  .settings{left:12px;right:12px;width:auto;top:auto;bottom:12px}
+}
+
+/* ---------- 한 줄 입력 폼 (입력칸 + 버튼) ---------- */
+.iform{display:flex;flex-direction:column;gap:6px}
+.iform > label{font-size:13px;font-weight:500;color:var(--muted);white-space:nowrap}
+.irow{display:flex;gap:8px;align-items:center}
+.irow input,.irow select{flex:1;min-width:0;height:44px;border:1px solid var(--line2);border-radius:10px;padding:0 12px;font-size:15px;background:#fff;color:var(--ink)}
+.irow .btn{height:44px;flex:none;padding:0 16px;white-space:nowrap}
+/* 드롭다운 화살표가 테두리에 붙지 않게 */
+select{appearance:none;-webkit-appearance:none;padding-right:40px !important;
+  background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235E6573' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 14px center}

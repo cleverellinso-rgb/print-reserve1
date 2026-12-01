@@ -1,9 +1,9 @@
-// 3D 프린터 예약웹 — 1~2단계 (예약 + 관리자 기능)
+// 3D 프린터 예약웹 — 1~3단계 (예약 + 관리자 + 대기·메시지)
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, updateDoc, collection, query, where, onSnapshot,
-  runTransaction, serverTimestamp, getDocs, writeBatch, documentId, deleteDoc, addDoc
+  runTransaction, serverTimestamp, getDocs, writeBatch, documentId, deleteDoc, addDoc, orderBy, limit
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -33,7 +33,9 @@ const S = {
   notes: [],            // 내 예약에 온 관리자 메시지
   myLive: new Map(),    // 내 예약의 실제 상태(관리자가 취소·중지했는지)
   admin: { pending: [], teachers: [], studentAdmins: [] },
-  adminInfo: {},        // settings/admins: 선생님 관리자 위치 등
+  adminInfo: {},        // settings/admins: 선생님 관리자 이름·위치, 기장 이름·학번
+  myWaits: new Map(), waitLive: new Map(), dayWaits: [],
+  myRooms: new Map(), rooms: new Map(), adminRooms: [], openRoom: null, roomMsgs: [], waitPop: null, inquiry: null,
   unsub: {}, adminUnsub: {}
 };
 
@@ -89,6 +91,7 @@ const I = {
   logo: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h10v5H7z"/><path d="M10 9l2 3 2-3"/><path d="M5 20h14"/><path d="M8 16h8"/></svg>',
   left: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>',
   right: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+  gear: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   x: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   dots: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>',
   ban: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#B42318" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></svg>'
@@ -98,6 +101,7 @@ const I = {
 onAuthStateChanged(auth, async (u) => {
   Object.values(S.unsub).forEach(f => f && f()); S.unsub = {};
   Object.values(S.adminUnsub).forEach(f => f && f()); S.adminUnsub = {}; S.adminStarted = false;
+  Object.values(S.roomUnsub || {}).forEach(f => f && f()); S.roomUnsub = {}; S.rooms = new Map(); S.unsub.msgs && S.unsub.msgs();
   S.user = u; S.profile = null;
   if (!u) return render();
   const snap = await getDoc(doc(db, "users", u.uid));
@@ -125,18 +129,54 @@ function startListeners() {
     S.daySet = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); render();
   });
   S.unsub.adminInfo = onSnapshot(doc(db, "settings", "admins"), s => { S.adminInfo = s.exists() ? s.data() : {}; render(); });
+  S.unsub.myWaits = onSnapshot(collection(db, "users", S.user.uid, "myWaits"), s => {
+    S.myWaits = new Map(s.docs.map(d => [d.id, d.data()])); watchMine(); render();
+  });
+  S.unsub.myRooms = onSnapshot(collection(db, "users", S.user.uid, "myRooms"), s => {
+    S.myRooms = new Map(s.docs.map(d => [d.id, d.data()])); syncRooms(); render();
+  });
   watchMonth(); watchDay(); startAdminListeners();
 }
 // 내 예약 id 목록이 바뀔 때마다: 실제 상태 + 관리자 메시지 다시 구독 (in 조건은 30개까지라 다가오는 것 위주)
 function watchMine() {
-  S.unsub.myLive && S.unsub.myLive(); S.unsub.notes && S.unsub.notes();
-  const ids = [...S.myRes.entries()].sort((a, b) => b[1].startMs - a[1].startMs).slice(0, 30).map(([id]) => id);
-  if (!ids.length) { S.myLive = new Map(); S.notes = []; return; }
-  S.unsub.myLive = onSnapshot(query(collection(db, "reservations"), where(documentId(), "in", ids)), s => {
-    S.myLive = new Map(s.docs.map(d => [d.id, { id: d.id, ...d.data() }])); render();
-  });
-  S.unsub.notes = onSnapshot(query(collection(db, "resNotes"), where("resId", "in", ids)), s => {
-    S.notes = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdMs || 0) - (a.createdMs || 0)); render();
+  ["myLive", "notes", "waitLive", "pushedWaits"].forEach(k => { S.unsub[k] && S.unsub[k](); S.unsub[k] = null; });
+  const resIds = [...S.myRes.entries()].sort((a, b) => b[1].startMs - a[1].startMs).slice(0, 20).map(([id]) => id);
+  const waitIds = [...S.myWaits.entries()].sort((a, b) => b[1].startMs - a[1].startMs).slice(0, 10).map(([id]) => id);
+  const ids = [...resIds, ...waitIds];
+  if (resIds.length) {
+    S.unsub.myLive = onSnapshot(query(collection(db, "reservations"), where(documentId(), "in", resIds)), s => {
+      S.myLive = new Map(s.docs.map(d => [d.id, { id: d.id, ...d.data() }])); render();
+    });
+    // 관리자가 밀어내서 자동으로 생긴 내 대기 (내 예약 id로 연결됨)
+    S.unsub.pushedWaits = onSnapshot(query(collection(db, "waits"), where("ownerRes", "in", resIds)), s => {
+      S.pushedWaits = s.docs.map(d => ({ id: d.id, ...d.data() })); mergeWaits(); render();
+    });
+  } else { S.myLive = new Map(); S.pushedWaits = []; }
+  if (waitIds.length) {
+    S.unsub.waitLive = onSnapshot(query(collection(db, "waits"), where(documentId(), "in", waitIds)), s => {
+      S.ownWaits = s.docs.map(d => ({ id: d.id, ...d.data() })); mergeWaits(); render();
+    });
+  } else S.ownWaits = [];
+  if (ids.length) {
+    S.unsub.notes = onSnapshot(query(collection(db, "resNotes"), where("resId", "in", ids)), s => {
+      S.notes = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdMs || 0) - (a.createdMs || 0));
+      syncRooms(); render();
+    });
+  } else S.notes = [];
+  mergeWaits();
+}
+function mergeWaits() {
+  S.waitLive = new Map([...(S.ownWaits || []), ...(S.pushedWaits || [])].map(w => [w.id, w]));
+  expireOffers([...S.waitLive.values()]);
+}
+// 내가 들어가 있는 대화방 구독: 내가 시작한 방(myRooms) + 내 예약·대기로 온 방(알림의 roomId) + 관리자 문의방
+function syncRooms() {
+  S.roomUnsub = S.roomUnsub || {};
+  const want = new Set([...S.myRooms.keys(), ...S.notes.filter(n => n.roomId).map(n => n.roomId)]);
+  Object.keys(S.roomUnsub).forEach(id => { if (!want.has(id)) { S.roomUnsub[id](); delete S.roomUnsub[id]; S.rooms.delete(id); } });
+  want.forEach(id => {
+    if (S.roomUnsub[id]) return;
+    S.roomUnsub[id] = onSnapshot(doc(db, "rooms", id), sn => { if (sn.exists()) { S.rooms.set(id, { id, ...sn.data() }); render(); } }, () => {});
   });
 }
 function startAdminListeners() {
@@ -148,6 +188,10 @@ function startAdminListeners() {
   });
   S.adminUnsub.teachers = onSnapshot(query(collection(db, "users"), where("role", "==", "teacher")), s => {
     S.admin.teachers = s.docs.map(d => ({ uid: d.id, ...d.data() })); render();
+  });
+  const myKey = S.profile.adminTeacher ? "teacher" : S.profile.studentAdmin ? "sa" : null;   // 제작자는 문의 목록에 없음
+  if (myKey) S.adminUnsub.rooms = onSnapshot(query(collection(db, "rooms"), where("kind", "==", "admin"), where("to", "array-contains", myKey)), s => {
+    S.adminRooms = s.docs.map(d => ({ id: d.id, ...d.data() })); render();
   });
   S.adminUnsub.sa = onSnapshot(query(collection(db, "users"), where("studentAdmin", "==", true)), s => {
     S.admin.studentAdmins = s.docs.map(d => ({ uid: d.id, ...d.data() })); render();
@@ -162,7 +206,12 @@ function watchMonth() {
   });
 }
 function watchDay() {
-  S.unsub.day && S.unsub.day();
+  S.unsub.day && S.unsub.day(); S.unsub.dayWaits && S.unsub.dayWaits();
+  S.unsub.dayWaits = onSnapshot(query(collection(db, "waits"), where("days", "array-contains-any", [S.date, ymd(addDays(parseYmd(S.date), 1))])), s => {
+    S.dayWaits = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(w => w.status === "waiting" || w.status === "offered");
+    expireOffers(S.dayWaits);
+    if (S.view === "day") render();
+  });
   S.unsub.day = onSnapshot(query(collection(db, "reservations"), where("days", "array-contains-any", [S.date, ymd(addDays(parseYmd(S.date), 1))])), s => {
     S.dayRes = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => r.status === "confirmed" || r.status === "pending");
     if (S.view === "day") render();
@@ -232,7 +281,7 @@ function navView() {
   if (isAdmin(S.profile)) items.push(["admin", "관리자", I.admin]);
   const cur = S.view === "day" ? "cal" : S.view;
   return `<nav class="nav" aria-label="메뉴"><div class="logo">${I.logo}</div>
-    ${items.map(([k, l, ic]) => { const n = k === "admin" ? adminCount() : 0; return `<button data-act="go" data-v="${k}" aria-label="${l}${n ? `, 처리할 일 ${n}개` : ""}" ${cur === k ? 'aria-current="page"' : ""}>${ic}<span class="lbl">${l}</span>${n ? `<span class="badge">${n}</span>` : ""}</button>`; }).join("")}
+    ${items.map(([k, l, ic]) => { const n = k === "admin" ? adminCount() : k === "msg" ? unreadCount() : 0; return `<button data-act="go" data-v="${k}" aria-label="${l}${n ? `, 새 소식 ${n}개` : ""}" ${cur === k ? 'aria-current="page"' : ""}>${ic}<span class="lbl">${l}</span>${n ? `<span class="badge">${n}</span>` : ""}</button>`; }).join("")}
     <button class="me" data-act="go" data-v="me" aria-label="내 정보" ${cur === "me" ? 'aria-current="page"' : ""}>${I.me}<span class="lbl">내 정보</span></button>
   </nav>`;
 }
@@ -290,8 +339,12 @@ function menuItems(r, mine, now) {
   const it = [];
   if (mine) {
     if (r.startMs > now) it.push(["edit", "수정"]);
-    if (r.endMs > now) it.push(["extend", "연장"], ["cancel", "예약 취소", true]);
+    if (r.endMs > now) it.push(["extend", "연장"]);
+    if (r.startMs <= now && !r.collectedMs) it.push(["collect", "회수 완료"]);
+    if (r.endMs > now && nextReservation(r)) it.push(["favor", "다음 예약자에게 회수 부탁"]);
+    if (r.endMs > now) it.push(["cancel", "예약 취소", true]);
   } else {
+    it.push(["dm", "메시지 보내기"]);
     if (r.status === "pending" && isTeacherAdmin(S.profile)) it.push(["approve", "밤샘 승인"], ["reject", "밤샘 거절", true]);
     if (isAdmin(S.profile) && r.endMs > now && (!r.vip || isTeacherAdmin(S.profile))) it.push(["push", "밀어내기", true]);
   }
@@ -324,10 +377,20 @@ function dayView() {
       const cls = ["blk", mine ? "mine" : "", r.status === "pending" ? "pending" : "", editing ? "editing" : ""].join(" ");
       const items = menuItems(r, mine, now);
       if (S.menuOpen === r.id) menuHtml = `<div class="menu" role="menu" style="top:${top(vs) + 30}px">${items.map(([a, l, danger]) => `<button role="menuitem" data-act="${a}" data-v="${r.id}"${danger ? ' class="danger"' : ""}>${l}</button>`).join("")}</div>`;
+      if (S.waitPop === r.id && canSeeWaitList(r)) menuHtml = `<div class="menu waitpop" role="region" aria-label="대기자 목록" style="top:${top(vs) + 30}px">
+        <div class="wp-head"><strong>대기자 ${waitersFor(r).length}명</strong><span>이 시간대 예약자·대기자·관리자만 볼 수 있어요</span></div>
+        ${waitersFor(r).map((w, i) => { const me = S.myWaits.has(w.id) || S.waitLive.has(w.id); const t0 = new Date(w.startMs), t1 = new Date(w.endMs);
+          return `<div class="wp-row"><span class="wp-n">${i + 1}</span><span class="grow"><strong>${esc(w.display)}${me ? " (나)" : ""}</strong><br><span class="hint">${hm(t0.getHours() * 60 + t0.getMinutes())}–${hm(t1.getHours() * 60 + t1.getMinutes())} 희망${w.status === "offered" ? " · 차례 알림 받음" : ""}</span></span>
+          ${me ? `<button class="btn" data-act="waitCancel" data-v="${w.id}">대기 취소</button>` : (S.myRes.has(r.id) || isAdmin(S.profile)) ? `<button class="iconbtn" data-act="dmWait" data-v="${w.id}" aria-label="${esc(w.display)}에게 메시지">${I.msg}</button>` : ""}</div>`; }).join("")}
+      </div>`;
       const label = mine && r.anon ? `${esc(r.display)} (나)` : mine ? `${esc(r.display)} (나)` : esc(r.display);
       return `<div class="${cls}" style="top:${top(vs)}px;height:${Math.max(slotPx, top(ve) - top(vs))}px">
         <strong>${label}</strong><span class="t">${fmtRange(r)}</span>
         ${r.status === "pending" ? `<span class="chip amber">밤샘 · 승인 대기</span>` : ""}
+        ${r.collectedMs ? `<span class="chip" style="background:#ECFDF3;color:#067647">회수 완료</span>` : ""}
+        ${(() => { const n = waitersFor(r).length; if (!n) return ""; return canSeeWaitList(r)
+          ? `<button class="chip wait" data-act="waitPop" data-v="${r.id}" aria-expanded="${S.waitPop === r.id}">대기 ${n}명 ▾</button>`
+          : `<span class="chip wait">대기 ${n}명</span>`; })()}
         ${items.length && !editing ? `<button class="kebab" data-act="menu" data-v="${r.id}" aria-label="예약 메뉴" aria-haspopup="menu" aria-expanded="${S.menuOpen === r.id}">${I.dots}</button>` : ""}
       </div>`;
     }).join("");
@@ -378,6 +441,7 @@ function selCheck() {
   if (isHoliday(ds)) return { ok: false, msg: `${S.daySet[ds]?.note || "휴일"}이라 예약할 수 없어요.`, kind: "err" };
   if (start < DAY_START) return { ok: false, msg: "06:00부터 예약할 수 있어요.", kind: "err" };
   if (start >= 1440) return { ok: false, msg: "시작은 이 날짜 안에서 골라주세요. 다음 날 칸은 끝나는 시각으로만 쓸 수 있어요.", kind: "err" };
+  if (!S.extendOnly && start >= dayEndMin(ds) + NIGHT_MARGIN) return { ok: false, msg: `밤샘 기준(${hm(dayEndMin(ds) + NIGHT_MARGIN)}) 뒤에는 새로 시작할 수 없어요.`, kind: "err" };
   if (eMs <= sMs) return { ok: false, msg: "끝나는 시각이 시작보다 뒤여야 해요.", kind: "err" };
   if (S.extendOnly) {
     const orig = S.dayRes.find(r => r.id === S.editingId);
@@ -385,7 +449,7 @@ function selCheck() {
     if (eMs <= Date.now()) return { ok: false, msg: "이미 지난 시각이에요.", kind: "err" };
   } else if (sMs < Date.now() - SLOT * MIN) return { ok: false, msg: "지난 시간은 예약할 수 없어요.", kind: "err" };
   const clash = S.dayRes.some(r => r.id !== S.editingId && r.printer === printer && r.startMs < eMs && r.endMs > sMs);
-  if (clash) return { ok: false, msg: S.extendOnly ? "뒤 예약과 겹쳐요. 뒤 예약자에게 양해를 구하는 연장 요청은 3단계(메시지)에서 생겨요." : "다른 예약과 겹쳐요. (대기 걸기는 3단계에서 생겨요)", kind: "err" };
+  if (clash) return { ok: false, clash: true, msg: S.extendOnly ? "뒤 예약과 겹쳐요. 뒤 예약자에게 양해를 구해서 합의되면 연장돼요." : "다른 예약과 겹쳐요. 대기를 걸어두면 그 시간이 비었을 때 알려줘요.", kind: "err" };
   const limit = msOf(ds, dayEndMin(ds) + NIGHT_MARGIN);
   if (eMs > limit) return { ok: true, night: true, msg: `밤샘 출력이에요. ${hm(dayEndMin(ds) + NIGHT_MARGIN)} 넘게 출력돼서 선생님 승인 후 확정돼요.`, kind: "warn" };
   return { ok: true, msg: `바로 확정돼요. 밤샘 기준(${hm(dayEndMin(ds) + NIGHT_MARGIN)}) 전에 끝나요.`, kind: "ok" };
@@ -414,23 +478,77 @@ function panelView() {
     </div>
     <div class="status ${chk.kind}">${esc(chk.msg)}</div>
     <div class="caution"><strong style="color:var(--ink)">주의사항</strong><ul>${RULES.slice(0, 3).map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
-    <button class="btn primary block grow" data-act="reserve" ${chk.ok && !S.busy ? "" : "disabled"}>${S.busy ? "저장 중…" : sel ? S.extendOnly ? `${sel.end > 1440 ? "다음 날 " : ""}${hm(sel.end)}까지 연장` : `${hm(sel.start)} – ${sel.end > 1440 ? "다음 날 " : ""}${hm(sel.end)} ${S.editingId ? "으로 수정" : "예약하기"}` : "예약하기"}</button>
+    ${chk.clash && !S.extendOnly && !S.editingId ? `<button class="btn block grow" data-act="wait">이 시간에 대기 걸기</button>` : ""}
+    ${chk.clash && S.extendOnly ? `<button class="btn block grow" data-act="extendReq">뒤 예약자에게 연장 요청하기</button>` : ""}
+    <button class="btn primary block ${chk.clash ? "" : "grow"}" data-act="reserve" ${chk.ok && !S.busy ? "" : "disabled"}>${S.busy ? "저장 중…" : sel ? S.extendOnly ? `${sel.end > 1440 ? "다음 날 " : ""}${hm(sel.end)}까지 연장` : `${hm(sel.start)} – ${sel.end > 1440 ? "다음 날 " : ""}${hm(sel.end)} ${S.editingId ? "으로 수정" : "예약하기"}` : "예약하기"}</button>
   </aside>`;
 }
 function firstOnPrinter() { return S.printers.p1 ? 1 : S.printers.p2 ? 2 : 1; }
 
 /* ---------- 메시지 (2단계: 관리자 알림만, 3단계에서 대화로 확장) ---------- */
 function notesView() {
-  const items = S.notes.map(n => {
-    const r = S.myLive.get(n.resId) || S.myRes.get(n.resId);
-    const when = n.createdMs ? new Date(n.createdMs) : null;
-    return `<div class="it"><span class="grow"><strong>관리자</strong> · ${esc(n.text)}
-      ${r ? `<br><span style="color:var(--muted);font-size:12px">프린터${r.printer} · ${dateLabel(ymd(new Date(r.startMs)))} ${fmtRange(r)}</span>` : ""}</span>
-      ${when ? `<span style="color:var(--muted);font-size:12px;flex:none">${when.getMonth() + 1}/${when.getDate()} ${hm(when.getHours() * 60 + when.getMinutes())}</span>` : ""}</div>`;
-  }).join("");
-  return `<div class="head"><h1>메시지</h1></div><div class="me-page"><section class="card" style="max-width:720px">
-    <h1 style="font-size:18px">관리자 알림</h1><p>내 예약이 승인·취소·중지·복구되면 여기에 와요. 1:1 대화는 3단계에서 생겨요.</p>
-    <div class="list">${items || `<p class="empty">아직 받은 알림이 없어요.</p>`}</div></section></div>`;
+  const rooms = allRooms();
+  const lr = lastRead();
+  const open = S.openRoom ? (S.rooms.get(S.openRoom) || S.adminRooms.find(r => r.id === S.openRoom)) : null;
+  const tm = ms => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${hm(d.getHours() * 60 + d.getMinutes())}`; };
+  const list = `<aside class="rooms">
+    <button class="btn primary" data-act="inquiry" style="margin:0 0 8px">관리자에게 문의</button>
+    <button class="room${!S.openRoom ? " on" : ""}" data-act="openNotes"><strong>알림</strong><span>${esc(S.notes.filter(n => !n.roomId)[0]?.text || "예약·대기 알림이 여기 와요")}</span>
+      ${S.notes.some(n => !n.roomId && (n.createdMs || 0) > (lr.__notes || 0)) ? `<i class="ud"></i>` : ""}</button>
+    ${rooms.map(r => `<button class="room${S.openRoom === r.id ? " on" : ""}" data-act="openRoom" data-v="${r.id}"><strong>${esc(roomTitle(r))}</strong><span>${esc(r.lastText || "아직 메시지가 없어요")}</span>
+      ${r.lastMs && r.lastSide !== mySide(r) && r.lastMs > (lr[r.id] || 0) ? `<i class="ud"></i>` : ""}</button>`).join("")}
+  </aside>`;
+  let main;
+  if (S.inquiry) {
+    const ai = S.adminInfo;
+    main = `<form class="chat" data-form="inquiry"><div class="chat-head"><button type="button" class="iconbtn back" data-act="openNotes" aria-label="뒤로">${I.left}</button><strong class="grow">관리자에게 문의</strong></div>
+      <div class="chat-body" style="gap:14px">
+        <label class="check"><input type="checkbox" name="teacher" checked> 선생님 관리자 · ${esc(ai.teacherName ? ai.teacherName + " 쌤" : "선생님")} (${esc(ai.teacherPlace || "위치 미입력")})</label>
+        <label class="check"><input type="checkbox" name="sa"> 학생 관리자 · ${esc(ai.saName || "기장")}${ai.saNo ? ` (${splitNo(ai.saNo)})` : ""}</label>
+        <p class="hint" style="margin:0">둘 다 고르면 셋이 함께 보는 방이 돼요.</p>
+        <label class="check"><input type="checkbox" name="anon" ${S.profile.anonDefault ? "checked" : ""}> 익명으로 문의 (제작자는 실명을 볼 수 있어요)</label>
+        <label class="field">내용<textarea name="text" required maxlength="500" rows="5" class="ta"></textarea></label>
+        <button class="btn primary" type="submit">보내기</button>
+      </div></form>`;
+  } else if (open) {
+    const side = mySide(open), anon = myRoomAnon(open);
+    const answered = id => S.roomMsgs.find(x => x.type === "answer" && x.data?.ref === id);
+    const msgs = S.roomMsgs.map(m => {
+      const mine = m.side === side;
+      const ans = (m.type === "favor" || m.type === "extend") ? answered(m.id) : null;
+      const btns = !mine && !ans && (m.type === "favor" || m.type === "extend")
+        ? `<div class="qa"><button class="btn primary" data-act="answer" data-v="${m.id}" data-a="yes">${m.type === "extend" ? "수락" : "해줄게요"}</button><button class="btn" data-act="answer" data-v="${m.id}" data-a="no">${m.type === "extend" ? "거절" : "어려워요"}</button></div>` : "";
+      return `<div class="bub ${mine ? "me" : ""}${m.type !== "text" && m.type !== "answer" ? " special" : ""}">
+        ${!mine ? `<span class="who">${esc(m.display)}</span>` : ""}
+        ${m.type === "favor" ? `<span class="tagline">출력물 회수 부탁</span>` : m.type === "extend" ? `<span class="tagline">연장 요청</span>` : ""}
+        <span class="txt">${esc(m.text)}</span>${btns}<span class="tm">${tm(m.ms)}</span></div>`;
+    }).join("");
+    main = `<section class="chat"><div class="chat-head">
+        <button class="iconbtn back" data-act="openNotes" aria-label="뒤로">${I.left}</button>
+        <div class="grow"><strong>${esc(roomTitle(open))}</strong>${open.kind === "admin" && side === "b" ? `<br><span class="hint">관리자 문의</span>` : ""}</div>
+        ${open.kind === "admin" && side === "b" ? "" : `<div class="anon-tg"><button class="switch" role="switch" aria-checked="${anon}" aria-label="이 대화에서 익명" data-act="roomAnon" data-v="${open.id}"></button><span>익명</span></div>`}
+        <button class="iconbtn" data-act="roomMenu" aria-label="대화 메뉴">${I.dots}</button>
+      </div>
+      ${anon ? `<div class="anon-bar">상대에게 '익명'으로 보여요 · 제작자는 실명을 볼 수 있어요</div>` : ""}
+      ${S.roomMenu ? `<div class="menu" style="top:56px;right:12px">${open.kind === "res" ? `<button data-act="roomGoRes" data-v="${open.refId}">예약 보러 가기</button>` : ""}<button data-act="roomMenuClose">닫기</button></div>` : ""}
+      <div class="chat-body">${msgs || `<p class="empty">첫 메시지를 보내보세요.</p>`}</div>
+      <form class="chat-input" data-form="send"><label class="grow"><span class="sr">메시지 입력</span><input name="text" autocomplete="off" maxlength="500" placeholder="메시지 보내기" required></label>
+        <button class="btn primary" type="submit" aria-label="보내기">보내기</button></form>
+    </section>`;
+  } else {
+    const items = S.notes.filter(n => !n.roomId).map(n => {
+      const r = S.myLive.get(n.resId) || S.myRes.get(n.resId) || S.waitLive.get(n.resId);
+      const w = S.waitLive.get(n.resId);
+      const offer = w && w.status === "offered" && w.offerExpiresMs > Date.now() && !w.ownerRes;
+      return `<div class="it"><span class="grow">${esc(n.text)}
+        ${r ? `<br><span class="hint">프린터${r.printer} · ${dateLabel(ymd(new Date(r.startMs)))} ${fmtRange(r)}${w ? " (대기)" : ""}</span>` : ""}</span>
+        ${offer ? `<button class="btn primary" data-act="acceptOffer" data-v="${w.id}">확정하기</button>` : ""}
+        <span class="hint" style="flex:none">${n.createdMs ? tm(n.createdMs) : ""}</span></div>`;
+    }).join("");
+    main = `<section class="chat"><div class="chat-head"><strong class="grow">알림</strong></div>
+      <div class="chat-body"><div class="list">${items || `<p class="empty">아직 받은 알림이 없어요.</p>`}</div></div></section>`;
+  }
+  return `<div class="head"><h1>메시지</h1></div><div class="msg-page${S.openRoom || S.inquiry ? " in-room" : ""}">${list}${main}</div>`;
 }
 
 /* ---------- 관리자 ---------- */
@@ -444,73 +562,128 @@ function adminView() {
       <span style="font-size:13px">${dateLabel(ymd(new Date(r.startMs)))} ${fmtRange(r)}</span></span>
       ${T ? `<button class="btn" data-act="reject" data-v="${r.id}">거절</button><button class="btn primary" data-act="approve" data-v="${r.id}">승인</button>` : `<span class="hint">선생님 승인 대기</span>`}</div>`).join("");
   const waitT = S.admin.teachers.filter(t => !t.approved && !t.rejected).map(t => `<div class="it"><span class="grow"><strong>${esc(t.name)} 쌤</strong> 가입 신청</span>
-      <button class="btn" data-act="teacherReject" data-v="${t.uid}">거절</button><button class="btn primary" data-act="teacherApprove" data-v="${t.uid}">승인</button></div>`).join("");
+      ${T ? `<button class="btn" data-act="teacherReject" data-v="${t.uid}">거절</button><button class="btn primary" data-act="teacherApprove" data-v="${t.uid}">승인</button>` : ""}</div>`).join("");
   const today = ymd(new Date());
   const days = Object.entries(S.daySet).filter(([d]) => d >= today).sort().map(([d, v]) => `<div class="it"><span class="grow"><strong>${dateLabel(d)}</strong>
       ${v.type === "holiday" ? `<span class="tag">휴일</span>` : `<span class="tag short">단축 · 일과 종료 ${hm(v.endMin)}</span>`} ${esc(v.note || "")}</span>
-      <button class="btn" style="height:36px" data-act="dayDel" data-v="${d}">삭제</button></div>`).join("");
+      <button class="btn" data-act="dayDel" data-v="${d}">삭제</button></div>`).join("");
   const adminT = S.admin.teachers.filter(t => t.adminTeacher);
   const others = S.admin.teachers.filter(t => t.approved && !t.adminTeacher);
   const sa = S.admin.studentAdmins;
+  const badge = n => n ? `<span class="badge static">${n}</span>` : "";
   return `<div class="head"><h1>관리자</h1><span class="chip" style="background:var(--accent-soft);color:var(--accent-ink)">${p.creator ? "제작자" : p.adminTeacher ? "선생님 관리자" : "학생 관리자"}로 보는 중</span></div>
-  <div class="me-page admin-grid">
-    <section class="card"><h1 style="font-size:17px">밤샘 승인 대기 ${S.admin.pending.length ? `<span class="badge static">${S.admin.pending.length}</span>` : ""}</h1>
-      <div class="list">${pend || `<p class="empty">승인할 예약이 없어요.</p>`}</div></section>
+  <div class="admin-page">
+    <section class="card"><h1>밤샘 승인 대기 ${badge(S.admin.pending.length)}</h1>
+      <div class="scroll list">${pend || `<p class="empty">승인할 예약이 없어요.</p>`}</div></section>
 
-    ${T ? `<section class="card"><h1 style="font-size:17px">선생님 가입 승인</h1><div class="list">${waitT || `<p class="empty">신청이 없어요.</p>`}</div></section>` : ""}
+    <section class="card"><h1>선생님 가입 승인 ${badge(S.admin.teachers.filter(t => !t.approved && !t.rejected).length)}</h1>
+      <div class="scroll list">${T ? "" : `<p class="hint" style="margin:0">승인은 선생님 관리자만 할 수 있어요.</p>`}${waitT || `<p class="empty">신청이 없어요.</p>`}</div></section>
 
-    <section class="card"><h1 style="font-size:17px">휴일 · 단축일</h1>
+    <section class="card"><h1>휴일 · 단축일</h1>
+      <div class="scroll">
       <form class="list" data-form="day">
-        <div class="row2"><label class="field">날짜<input type="date" name="date" required min="${today}"></label>
-          <label class="field">종류<select name="type"><option value="short">단축 (일과 종료 변경)</option><option value="holiday">휴일 (예약 막기)</option></select></label></div>
+        <label class="field">날짜<input type="date" name="date" required min="${today}"></label>
+        <label class="field">종류<select name="type"><option value="short">단축 (일과 종료 변경)</option><option value="holiday">휴일 (예약 막기)</option></select></label>
         <div class="row2"><label class="field">단축일 일과 종료<input type="time" name="end" step="600" value="12:20"></label>
           <label class="field">메모<input name="note" maxlength="20" placeholder="예: 기말고사"></label></div>
         <button class="btn primary" type="submit">추가</button>
         <p class="hint" style="margin:0">휴일로 지정하면 그날 시작하는 예약은 취소되고, 단축일로 바뀌어 밤샘이 된 예약은 승인 대기로 바뀌어요. 주말은 자동으로 막혀요.</p>
       </form>
-      <div class="list">${days}</div></section>
+      <div class="list">${days}</div></div></section>
 
-    <section class="card"><h1 style="font-size:17px">관리자 정보</h1>
-      <p>안내 화면에서 모든 사용자에게 보여요.</p>
-      <div class="it" style="flex-wrap:wrap"><span class="grow"><span class="hint">선생님 관리자</span><br><strong>${adminT.map(t => esc(t.name) + " 쌤").join(", ") || "아직 없음"}</strong> · ${esc(S.adminInfo.teacherPlace || "위치 미입력")}</span></div>
-      ${T ? `<form class="row2" data-form="place"><label class="field">선생님 위치<input name="place" maxlength="30" value="${esc(S.adminInfo.teacherPlace || "")}" placeholder="2층 1교무실"></label><button class="btn" type="submit" style="align-self:end">저장</button></form>
-      <form class="row2" data-form="transfer"><label class="field">관리자 권한 넘겨주기 (선생님에게만)<select name="uid" required><option value="">선생님 선택</option>${others.map(t => `<option value="${t.uid}">${esc(t.name)} 쌤</option>`).join("")}</select></label>
-        <button class="btn" type="submit" style="align-self:end">넘겨주기</button></form>` : ""}
-      <div class="it"><span class="grow"><span class="hint">학생 관리자 (기장)</span><br><strong>${sa.map(u => `${esc(u.name)} · ${splitNo(u.studentNo)}`).join(", ") || "아직 없음"}</strong></span>
-        ${T && sa.length ? `<button class="btn" style="height:36px" data-act="saClear">해제</button>` : ""}</div>
-      ${T ? `<form class="row2" data-form="sa"><label class="field">기장 지정 (학번 4자리)<input name="no" inputmode="numeric" pattern="[1-3][0-9][0-9]{2}" maxlength="4" required placeholder="2315"></label>
-        <button class="btn" type="submit" style="align-self:end">지정</button></form>` : ""}
+    <section class="card"><h1>관리자 정보</h1>
+      <div class="scroll">
+      <p class="hint" style="margin:0">안내 화면에서 모든 사용자에게 보여요.</p>
+      <div class="it"><span class="grow"><span class="hint">선생님 관리자</span><br><strong>${adminT.map(t => esc(t.name) + " 쌤").join(", ") || "아직 없음"}</strong><br>${esc(S.adminInfo.teacherPlace || "위치 미입력")}</span></div>
+      ${T ? `<form class="iform" data-form="place"><label for="f-place">선생님 위치</label><div class="irow"><input id="f-place" name="place" maxlength="30" value="${esc(S.adminInfo.teacherPlace || "")}" placeholder="2층 1교무실"><button class="btn" type="submit">저장</button></div></form>
+      <form class="iform" data-form="transfer"><label for="f-tr">관리자 권한 넘겨주기</label><div class="irow"><select id="f-tr" name="uid" required><option value="">선생님 선택</option>${others.map(t => `<option value="${t.uid}">${esc(t.name)} 쌤</option>`).join("")}</select><button class="btn" type="submit">넘기기</button></div><span class="hint">가입 승인된 선생님에게만 넘길 수 있어요</span></form>` : ""}
+      <div class="it"><span class="grow"><span class="hint">학생 관리자 (기장)</span><br><strong>${sa.map(u => `${esc(u.name)}<br>${splitNo(u.studentNo)}`).join("<br>") || "아직 없음"}</strong></span>
+        ${T && sa.length ? `<button class="btn" data-act="saClear">해제</button>` : ""}</div>
+      ${T ? `<form class="iform" data-form="sa"><label for="f-sa">기장 지정 (학번 4자리)</label><div class="irow"><input id="f-sa" name="no" inputmode="numeric" pattern="[1-3][0-9][0-9]{2}" maxlength="4" required placeholder="2315"><button class="btn" type="submit">지정</button></div></form>` : ""}
+      </div>
     </section>
   </div>`;
 }
 
-/* ---------- 내 정보 ---------- */
+/* ---------- 내 정보: 헤더(프로필) + 내 예약 달력, 나머지는 ⚙ 설정 ---------- */
+const ST_LABEL = { confirmed: "", pending: "승인 대기", cancelled: "취소됨", rejected: "거절됨", pushed: "밀려남", suspended: "프린터 중지로 보류", waiting: "대기 중", offered: "차례 옴", done: "", expired: "대기 만료" };
+function myItems() {
+  const res = [...S.myRes.entries()].map(([id, r]) => ({ id, kind: "res", ...r, ...(S.myLive.get(id) || {}) }));
+  const ws = [...S.waitLive.values()].filter(w => ["waiting", "offered"].includes(w.status)).map(w => ({ ...w, kind: "wait" }));
+  return [...res, ...ws].sort((a, b) => a.startMs - b.startMs);
+}
 function meView() {
   const p = S.profile, st = p.role === "student";
-  const STATUS = { confirmed: "", pending: " · 승인 대기", cancelled: " · 취소됨", rejected: " · 거절됨", pushed: " · 밀려남", suspended: " · 프린터 중지로 보류" };
-  const mine = [...S.myRes.entries()].map(([id, r]) => ({ id, ...r, ...(S.myLive.get(id) || {}) }))
-    .filter(r => r.endMs > Date.now()).sort((a, b) => a.startMs - b.startMs);
-  const roles = [p.creator && "제작자", p.adminTeacher && "선생님 관리자", p.studentAdmin && "학생 관리자"].filter(Boolean).join(" · ");
-  return `<div class="head"><h1>내 정보</h1></div><div class="me-page" style="display:flex;flex-direction:column;gap:16px">
-    <form class="card" data-form="profile">
-      <h1 style="font-size:18px">${esc(displayName(p))}</h1>
-      ${roles ? `<p>${esc(roles)}</p>` : ""}
-      ${st ? `<label class="field">학번 (학년이 바뀌면 고쳐주세요)<input name="studentNo" inputmode="numeric" pattern="[1-3][0-9][0-9]{2}" maxlength="4" required value="${esc(p.studentNo)}"></label>` : ""}
-      <label class="field">이름<input name="name" required maxlength="20" value="${esc(p.name)}"></label>
-      <button class="btn primary" type="submit">저장</button>
-    </form>
-    <section class="card"><h1 style="font-size:18px">다가오는 내 예약</h1>
-      <div class="list">${mine.length ? mine.map(r => `<div class="it"><span class="grow"><strong>프린터${r.printer}</strong> · ${dateLabel(ymd(new Date(r.startMs)))} ${fmtRange(r)}${r.anon ? " · 익명" : ""}${STATUS[r.status] || ""}</span>
-        <button class="btn" style="height:36px" data-act="openDay" data-v="${ymd(new Date(r.startMs))}">보기</button></div>`).join("") : `<p class="empty">예약이 없어요.</p>`}</div>
-    </section>
-    <button class="btn" data-act="logout" style="max-width:520px">로그아웃</button>
-  </div>`;
+  const roles = [p.creator && "제작자", p.adminTeacher && "선생님 관리자", p.studentAdmin && "학생 관리자"].filter(Boolean);
+  const m = S.meMonth || (S.meMonth = firstOfMonth(new Date()));
+  const sel = S.meDay || (S.meDay = ymd(new Date()));
+  const items = myItems();
+  const byDay = {};
+  items.forEach(it => { const d = ymd(new Date(it.startMs)); (byDay[d] = byDay[d] || []).push(it); });
+  const start = addDays(m, -m.getDay());
+  const cellCount = Math.ceil((m.getDay() + new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate()) / 7) * 7;
+  const today = ymd(new Date());
+  const pill = it => { const t = new Date(it.startMs); const dead = ["cancelled", "rejected", "pushed", "expired"].includes(it.status);
+    return `<span class="pill ${it.kind === "wait" ? "w" : ""} ${it.status === "pending" ? "p" : ""} ${dead ? "x" : ""}">${it.printer} · ${hm(t.getHours() * 60 + t.getMinutes())}</span>`; };
+  let cells = "";
+  for (let i = 0; i < cellCount; i++) {
+    const d = addDays(start, i), ds = ymd(d), list = byDay[ds] || [];
+    const cls = ["mday", d.getMonth() !== m.getMonth() ? "other" : "", ds === today ? "today" : "", ds === sel ? "sel" : ""].join(" ");
+    cells += `<button class="${cls}" data-act="meDay" data-v="${ds}" aria-label="${dateLabel(ds)}, 내 예약 ${list.length}건"><span class="n">${d.getDate()}</span>${list.slice(0, 2).map(pill).join("")}${list.length > 2 ? `<span class="more">+${list.length - 2}</span>` : ""}</button>`;
+  }
+  const dayList = (byDay[sel] || []).map(it => {
+    const lab = ST_LABEL[it.status] || "";
+    return `<div class="it${it.kind === "wait" ? " wait" : ""}"><span class="grow"><strong>프린터${it.printer}</strong> ${it.kind === "wait" ? "<span class=\"chip wait\">대기</span>" : ""}
+      <br>${fmtRange(it)}${it.anon ? " · 익명" : ""}${lab ? ` · <span class="hint">${lab}</span>` : ""}
+      ${it.kind === "wait" && it.status === "offered" ? `<br><span class="hint" style="color:var(--accent-ink)">${hm(new Date(it.offerExpiresMs).getHours() * 60 + new Date(it.offerExpiresMs).getMinutes())}까지 확정하세요</span>` : ""}</span>
+      ${it.kind === "wait" && it.status === "offered" && !it.ownerRes ? `<button class="btn primary" data-act="acceptOffer" data-v="${it.id}">확정</button>` : ""}
+      ${it.kind === "wait" && !it.ownerRes ? `<button class="btn" data-act="waitCancel" data-v="${it.id}">대기 취소</button>` : ""}
+      <button class="btn" data-act="openDay" data-v="${ymd(new Date(it.startMs))}">보기</button></div>`;
+  }).join("");
+
+  const head = S.meEdit
+    ? `<form class="me-head editing" data-form="profile">
+        <div class="avatar">${I.me}</div>
+        <div class="grow me-fields">
+          ${st ? `<label class="field">학번<input name="studentNo" inputmode="numeric" pattern="[1-3][0-9][0-9]{2}" maxlength="4" required value="${esc(p.studentNo)}"></label>` : ""}
+          <label class="field">이름<input name="name" required maxlength="20" value="${esc(p.name)}"></label>
+        </div>
+        <button class="btn" type="button" data-act="meEditCancel">취소</button><button class="btn primary" type="submit">저장</button>
+      </form>`
+    : `<div class="me-head">
+        <div class="avatar">${I.me}</div>
+        <div class="grow"><h1>${esc(displayName(p))}</h1><span class="hint">${st ? splitNo(p.studentNo) : "선생님"}${roles.length ? " · " + roles.join(" · ") : ""}</span></div>
+        <button class="btn" data-act="meEdit">수정</button>
+        <button class="iconbtn" data-act="settings" aria-label="설정" aria-expanded="${!!S.settingsOpen}">${I.gear}</button>
+      </div>`;
+  const settings = S.settingsOpen ? `<div class="sheet-back" data-act="settings"></div><section class="settings" role="dialog" aria-label="설정">
+      <div class="between"><h2>설정</h2><button class="iconbtn" data-act="settings" aria-label="닫기">${I.x}</button></div>
+      <div class="between"><span><strong>새 대화를 익명으로 시작</strong><br><span class="hint">대화방마다 따로 바꿀 수도 있어요</span></span>
+        <button class="switch" role="switch" aria-checked="${!!p.anonDefault}" aria-label="새 대화 익명 기본값" data-act="anonDefault"></button></div>
+      <div class="between"><span><strong>예약도 기본으로 익명</strong><br><span class="hint">예약창의 익명 스위치가 켜진 채로 시작해요</span></span>
+        <button class="switch" role="switch" aria-checked="${!!p.anonResDefault}" aria-label="예약 익명 기본값" data-act="anonResDefault"></button></div>
+      <button class="linkbtn danger" data-act="logout">로그아웃</button>
+    </section>` : "";
+
+  return `<div class="me-wrap">${head}
+    <div class="me-body">
+      <section class="me-cal" aria-label="내 예약 달력">
+        <div class="between"><button class="iconbtn" data-act="meMonth" data-v="-1" aria-label="이전 달">${I.left}</button>
+          <strong>${m.getFullYear()}년 ${m.getMonth() + 1}월 내 예약</strong>
+          <button class="iconbtn" data-act="meMonth" data-v="1" aria-label="다음 달">${I.right}</button></div>
+        <div class="wd">${WD.map(w => `<span>${w}</span>`).join("")}</div>
+        <div class="mgrid">${cells}</div>
+        <div class="legend-row"><span class="pill">예약</span><span class="pill p">승인 대기</span><span class="pill w">대기</span><span class="pill x">취소·밀려남</span></div>
+      </section>
+      <section class="me-day"><h2>${dateLabel(sel)}</h2><div class="list">${dayList || `<p class="empty">이 날은 내 예약이 없어요.</p>`}</div></section>
+    </div>${settings}</div>`;
 }
 
 /* ============ 동작 ============ */
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-act]");
   if (S.menuOpen && (!el || el.dataset.act !== "menu")) { S.menuOpen = null; if (!el) { render(); return; } }
+  if (S.waitPop && !e.target.closest(".waitpop") && (!el || el.dataset.act !== "waitPop")) { S.waitPop = null; if (!el) { render(); return; } }
   if (!el) return;
   const act = el.dataset.act, v = el.dataset.v;
   if (act === "menu") { S.menuOpen = S.menuOpen === v ? null : v; render(); return; }
@@ -518,10 +691,10 @@ document.addEventListener("click", async (e) => {
     if (act === "login") await signInWithPopup(auth, new GoogleAuthProvider());
     else if (act === "logout") await signOut(auth);
     else if (act === "role") { S.signupRole = v; render(); }
-    else if (act === "go") { S.view = v; S.sel = null; S.editingId = null; S.extendOnly = false; render(); }
+    else if (act === "go") { S.view = v; S.sel = null; S.editingId = null; S.extendOnly = false; S.waitPop = null; S.settingsOpen = false; if (v === "msg" && S.openRoom) watchRoom(S.openRoom); render(); }
     else if (act === "month") { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + Number(v), 1); watchMonth(); render(); }
     else if (act === "thisMonth") { S.month = firstOfMonth(new Date()); watchMonth(); render(); }
-    else if (act === "openDay") { S.date = v; S.view = "day"; S.sel = null; S.editingId = null; S.extendOnly = false; S.selWaitingEnd = false; watchDay(); render(); }
+    else if (act === "openDay") { S.date = v; S.view = "day"; S.sel = null; S.editingId = null; S.extendOnly = false; S.selWaitingEnd = false; S.waitPop = null; S.anon = !!S.profile.anonResDefault; watchDay(); render(); }
     else if (act === "day") {
       let d = addDays(parseYmd(S.date), Number(v));
       while (d.getDay() === 0 || d.getDay() === 6) d = addDays(d, Number(v));
@@ -535,6 +708,7 @@ document.addEventListener("click", async (e) => {
     else if (act === "edit" || act === "extend") {
       const r = S.dayRes.find(x => x.id === v); if (!r) return;
       S.extendOnly = act === "extend";
+      S.editOld = { printer: r.printer, startMs: r.startMs, endMs: r.endMs };
       const base = msOf(S.date, 0);
       S.editingId = v; S.anon = !!r.anon; S.sheetOpen = true; S.selWaitingEnd = false;
       // 수정은 그 예약이 시작하는 날짜 화면에서
@@ -546,6 +720,31 @@ document.addEventListener("click", async (e) => {
     else if (act === "editCancel") { S.editingId = null; S.extendOnly = false; S.sel = null; render(); }
     else if (act === "cancel") { if (confirm("이 예약을 취소할까요?")) await cancelRes(v); }
     else if (act === "approve") { await approveRes(v); }
+    // ---- 3단계 ----
+    else if (act === "wait") await createWait();
+    else if (act === "waitCancel") { if (confirm("이 대기를 취소할까요?")) await cancelWait(v); }
+    else if (act === "waitPop") { S.waitPop = S.waitPop === v ? null : v; render(); }
+    else if (act === "acceptOffer") await acceptOffer(v);
+    else if (act === "extendReq") await requestExtend();
+    else if (act === "collect") { await updateDoc(doc(db, "reservations", v), { collectedMs: Date.now() }); toast("회수 완료로 표시했어요"); }
+    else if (act === "favor") await askFavor(v);
+    else if (act === "dm") { const r = S.dayRes.find(x => x.id === v); if (r) await openRoomFor("res", r.id, r.display); }
+    else if (act === "dmWait") { const w = S.dayWaits.find(x => x.id === v); if (w) await openRoomFor("wait", w.id, `${w.display} (대기자)`); }
+    else if (act === "openRoom") { S.openRoom = v; S.inquiry = null; S.roomMenu = false; watchRoom(v); render(); }
+    else if (act === "openNotes") { S.openRoom = null; S.inquiry = null; watchRoom(null); try { const m = lastRead(); m.__notes = Date.now(); localStorage.setItem("lastRead", JSON.stringify(m)); } catch { } render(); }
+    else if (act === "inquiry") { S.inquiry = true; S.openRoom = null; watchRoom(null); render(); }
+    else if (act === "roomAnon") await toggleRoomAnon(v);
+    else if (act === "roomMenu") { S.roomMenu = !S.roomMenu; render(); }
+    else if (act === "roomMenuClose") { S.roomMenu = false; render(); }
+    else if (act === "roomGoRes") { const r = S.myLive.get(v) || S.dayRes.find(x => x.id === v); S.roomMenu = false; if (r) { S.date = ymd(new Date(r.startMs)); S.view = "day"; watchDay(); } render(); }
+    else if (act === "answer") await answerMsg(S.openRoom, v, el.dataset.a);
+    else if (act === "meEdit") { S.meEdit = true; render(); }
+    else if (act === "meEditCancel") { S.meEdit = false; render(); }
+    else if (act === "meMonth") { S.meMonth = new Date(S.meMonth.getFullYear(), S.meMonth.getMonth() + Number(v), 1); render(); }
+    else if (act === "meDay") { S.meDay = v; render(); }
+    else if (act === "settings") { S.settingsOpen = !S.settingsOpen; render(); }
+    else if (act === "anonDefault") await updateDoc(doc(db, "users", S.user.uid), { anonDefault: !S.profile.anonDefault });
+    else if (act === "anonResDefault") await updateDoc(doc(db, "users", S.user.uid), { anonResDefault: !S.profile.anonResDefault });
     else if (act === "reject") { const why = prompt("거절 사유 (예약자에게 전달돼요)"); if (why !== null) await adminRemove(v, "rejected", `밤샘 출력이 거절됐어요.${why.trim() ? " 사유: " + why.trim() : ""}`); }
     else if (act === "push") {
       const why = prompt("밀어내는 사유를 꼭 적어주세요 (예약자에게 전달돼요)");
@@ -556,7 +755,7 @@ document.addEventListener("click", async (e) => {
     else if (act === "teacherApprove") { await updateDoc(doc(db, "users", v), { approved: true }); toast("승인했어요"); }
     else if (act === "teacherReject") { if (confirm("이 선생님 신청을 거절할까요?")) await updateDoc(doc(db, "users", v), { rejected: true }); }
     else if (act === "dayDel") { if (confirm(`${dateLabel(v)} 설정을 지울까요? (이미 취소된 예약은 돌아오지 않아요)`)) await deleteDoc(doc(db, "daySettings", v)); }
-    else if (act === "saClear") { const b = writeBatch(db); S.admin.studentAdmins.forEach(u => b.update(doc(db, "users", u.uid), { studentAdmin: false })); await b.commit(); toast("기장 지정을 해제했어요"); }
+    else if (act === "saClear") { const b = writeBatch(db); S.admin.studentAdmins.forEach(u => b.update(doc(db, "users", u.uid), { studentAdmin: false })); b.set(doc(db, "settings", "admins"), { saName: "", saNo: "" }, { merge: true }); await b.commit(); toast("기장 지정을 해제했어요"); }
   } catch (err) { console.error(err); toast(err.message || "문제가 생겼어요. 다시 시도해 주세요."); S.busy = false; render(); }
 });
 
@@ -564,6 +763,7 @@ function onSlot(p, min) {
   if (S.extendOnly && S.sel) { if (p === S.sel.printer && min + SLOT > S.sel.start) { S.sel.end = min + SLOT; render(); } return; }
   if (!S.sel || S.sel.printer !== p || !S.selWaitingEnd) {
     if (min >= 1440) { toast("다음 날 칸은 끝나는 시각으로만 골라요. 먼저 오늘 칸에서 시작을 누르세요."); return; }
+    if (min >= dayEndMin(S.date) + NIGHT_MARGIN) { toast(`밤샘 기준(${hm(dayEndMin(S.date) + NIGHT_MARGIN)}) 뒤에는 새로 시작할 수 없어요.`); return; }
     S.sel = { printer: p, start: min, end: min + SLOT }; S.selWaitingEnd = true;
   } else {
     if (min >= S.sel.start) S.sel.end = min + SLOT; else { S.sel.start = min; }
@@ -599,13 +799,15 @@ document.addEventListener("submit", async (e) => {
       await saveDaySetting(data.date, data.type, data.type === "short" ? toMin(data.end) : null, (data.note || "").trim());
       f.reset();
     } else if (f.dataset.form === "place") {
-      await setDoc(doc(db, "settings", "admins"), { teacherPlace: data.place.trim() }, { merge: true }); toast("저장했어요");
+      const at = S.admin.teachers.find(t => t.adminTeacher), sa0 = S.admin.studentAdmins[0];
+      await setDoc(doc(db, "settings", "admins"), { teacherPlace: data.place.trim(), teacherName: at?.name || "", saName: sa0?.name || "", saNo: sa0?.studentNo || "" }, { merge: true }); toast("저장했어요");
     } else if (f.dataset.form === "transfer") {
       const t = S.admin.teachers.find(x => x.uid === data.uid); if (!t) return;
       if (!confirm(`${t.name} 쌤에게 선생님 관리자 권한을 넘길까요? 지금 관리자 선생님은 일반 선생님이 돼요.`)) return;
       const b = writeBatch(db);
       S.admin.teachers.filter(x => x.adminTeacher).forEach(x => b.update(doc(db, "users", x.uid), { adminTeacher: false }));
       b.update(doc(db, "users", t.uid), { adminTeacher: true, approved: true });
+      b.set(doc(db, "settings", "admins"), { teacherName: t.name }, { merge: true });
       await b.commit(); toast("권한을 넘겼어요");
     } else if (f.dataset.form === "sa") {
       const found = await getDocs(query(collection(db, "users"), where("studentNo", "==", data.no.trim())));
@@ -617,12 +819,20 @@ document.addEventListener("submit", async (e) => {
       const b = writeBatch(db);
       S.admin.studentAdmins.forEach(x => b.update(doc(db, "users", x.uid), { studentAdmin: false }));
       b.update(doc(db, "users", st[0].id), { studentAdmin: true });
+      b.set(doc(db, "settings", "admins"), { saName: u.name, saNo: u.studentNo }, { merge: true });
       await b.commit(); toast("기장을 지정했어요"); f.reset();
+    } else if (f.dataset.form === "send") {
+      const text = (data.text || "").trim(); if (!text || !S.openRoom) return;
+      f.reset(); await sendMsg(S.openRoom, text);
+    } else if (f.dataset.form === "inquiry") {
+      const to = [data.teacher && "teacher", data.sa && "sa"].filter(Boolean);
+      if (!to.length) { toast("문의할 관리자를 골라주세요"); return; }
+      await openAdminRoom(to, data.text.trim(), !!data.anon); S.view = "msg"; watchRoom(S.openRoom); render();
     } else if (f.dataset.form === "profile") {
       const upd = { name: data.name.trim() };
       if (S.profile.role === "student") upd.studentNo = data.studentNo.trim();
       await updateDoc(doc(db, "users", S.user.uid), upd);
-      toast("저장했어요");
+      S.meEdit = false; toast("저장했어요"); render();
     }
   } catch (err) { console.error(err); toast("저장하지 못했어요. 입력값을 확인해 주세요."); }
 });
@@ -642,6 +852,16 @@ async function reserve() {
   if (days.length > 4) throw new Error("한 번에 너무 긴 예약이에요. 나눠서 예약해 주세요.");
   const real = displayName(S.profile);
   if (S.editingId) { await saveEdit({ printer, startMs, endMs, days, night: chk.night, real }); return; }
+  await createReservation({ printer, startMs, endMs, anon: S.anon });
+  S.busy = false; S.sel = null; S.selWaitingEnd = false;
+  toast(chk.night ? "예약했어요. 선생님 승인을 기다려요." : "예약했어요");
+  render();
+}
+
+// 새 예약 만들기 (예약창, 대기 차례 확정에서 같이 씀)
+async function createReservation({ printer, startMs, endMs, anon }) {
+  const days = daysSpanned(startMs, endMs);
+  const real = displayName(S.profile);
   const resRef = doc(collection(db, "reservations"));
   const refs = lockRefs(printer, days);
   await runTransaction(db, async (tx) => {
@@ -649,17 +869,14 @@ async function reserve() {
     const items = locks.map(l => (l.exists() ? l.data().items || [] : []));
     if (items.some(list => list.some(it => it.s < endMs && it.e > startMs))) throw new Error("방금 다른 사람이 그 시간을 예약했어요.");
     tx.set(resRef, {
-      printer, startMs, endMs, days,
-      display: S.anon ? "익명" : real, anon: S.anon,
-      status: chk.night ? "pending" : "confirmed", vip: isVip(S.profile), createdAt: serverTimestamp()
+      printer, startMs, endMs, days, display: anon ? "익명" : real, anon,
+      status: isNight(startMs, endMs) ? "pending" : "confirmed", vip: isVip(S.profile), createdAt: serverTimestamp()
     });
     tx.set(doc(db, "reservations", resRef.id, "private", "owner"), { uid: S.user.uid, realName: real });
-    tx.set(doc(db, "users", S.user.uid, "myReservations", resRef.id), { printer, startMs, endMs, anon: S.anon });
+    tx.set(doc(db, "users", S.user.uid, "myReservations", resRef.id), { printer, startMs, endMs, anon });
     refs.forEach((r, i) => tx.set(r, { items: [...items[i], { id: resRef.id, s: startMs, e: endMs }] }));
   });
-  S.busy = false; S.sel = null; S.selWaitingEnd = false;
-  toast(chk.night ? "예약했어요. 선생님 승인을 기다려요." : "예약했어요");
-  render();
+  return resRef.id;
 }
 
 // 예약 수정: 원래 시간을 잠금 목록에서 빼고 새 시간을 넣는 걸 한 트랜잭션에서 처리
@@ -690,6 +907,7 @@ async function saveEdit({ printer, startMs, endMs, days, night, real }) {
     keys.forEach((k, i) => tx.set(refs[i], { items: newKeys.has(k) ? [...lists[i], { id, s: startMs, e: endMs }] : lists[i] }));
   });
   const wasExtend = S.extendOnly;
+  if (!wasExtend && S.editOld) offerFreed(S.editOld.printer, S.editOld.startMs, S.editOld.endMs);
   S.busy = false; S.sel = null; S.editingId = null; S.extendOnly = false; S.extendOnly = false;
   toast(night ? `${wasExtend ? "연장" : "수정"}했어요. 밤샘이라 선생님 승인을 다시 기다려요.` : `${wasExtend ? "연장" : "수정"}했어요`);
   render();
@@ -708,6 +926,8 @@ async function cancelRes(id) {
     refs.forEach((x, i) => { if (locks[i].exists()) tx.set(x, { items: (locks[i].data().items || []).filter(it => it.id !== id) }); });
   });
   toast("예약을 취소했어요");
+  const r = S.myLive.get(id) || S.dayRes.find(x => x.id === id);
+  if (r) offerFreed(r.printer, Math.max(r.startMs, Date.now()), r.endMs);
 }
 
 /* ============ 2단계: 관리자 동작 ============ */
@@ -725,6 +945,7 @@ async function approveRes(id) {
 
 // 관리자가 예약을 없앨 때 (거절, 밀어내기, 휴일 지정): 잠금에서 빼고 상태 바꾸고 알림
 async function adminRemove(id, status, text, extra = {}) {
+  let removed = null;
   await runTransaction(db, async (tx) => {
     const ref = doc(db, "reservations", id);
     const snap = await tx.get(ref);
@@ -735,8 +956,22 @@ async function adminRemove(id, status, text, extra = {}) {
     tx.update(ref, { status, cancelledAt: serverTimestamp(), ...extra });
     refs.forEach((x, i) => { if (locks[i].exists()) tx.set(x, { items: (locks[i].data().items || []).filter(it => it.id !== id) }); });
     tx.set(noteRef(), noteData(id, text));
+    removed = { id, ...r };
   });
   toast("처리했어요");
+  // 밀려난 사람은 그 시간대 대기 1번으로 자동 등록 (createdMs 0 = 맨 앞)
+  if (status === "pushed" && removed) {
+    const sMs = Math.max(removed.startMs, Math.ceil(Date.now() / (SLOT * MIN)) * SLOT * MIN);
+    if (removed.endMs > sMs) {
+      const wRef = doc(collection(db, "waits"));
+      await setDoc(wRef, { printer: removed.printer, startMs: sMs, endMs: removed.endMs, days: daysSpanned(sMs, removed.endMs),
+        display: removed.display, anon: !!removed.anon, status: "waiting", createdMs: 0, ownerRes: id });
+      await addDoc(collection(db, "resNotes"), noteData(id, "밀려난 시간대에 대기 1번으로 자동 등록됐어요. 그 시간이 비면 가장 먼저 알려줄게요."));
+    }
+  } else if (removed && status !== "suspended") {
+    offerFreed(removed.printer, Math.max(removed.startMs, Date.now()), removed.endMs);
+  }
+  return removed;
 }
 
 // 프린터 켜고 끄기
@@ -767,7 +1002,11 @@ async function printerOff(p, why) {
     keys.forEach((k, i) => { if (locks[i].exists()) tx.set(doc(db, "locks", k), { items: (locks[i].data().items || []).filter(it => !ids.has(it.id)) }); });
     tx.set(doc(db, "settings", "printers"), { ["p" + p]: false }, { merge: true });
   });
-  toast(`프린터${p}를 껐어요 (예약 ${targets.length}건 중지)`);
+  const ws = await getDocs(query(collection(db, "waits"), where("printer", "==", p)));
+  const wb = writeBatch(db); let wn = 0;
+  ws.docs.filter(d => ["waiting", "offered"].includes(d.data().status)).forEach(d => { wb.update(d.ref, { status: "suspended", prevStatus: "waiting" }); wn++; });
+  if (wn) await wb.commit();
+  toast(`프린터${p}를 껐어요 (예약 ${targets.length}건, 대기 ${wn}건 중지)`);
 }
 async function printerOn(p) {
   const T = Date.now();
@@ -799,7 +1038,11 @@ async function printerOn(p) {
     keys.forEach(k => tx.set(doc(db, "locks", k), { items: lists[k] }));
     tx.set(doc(db, "settings", "printers"), { ["p" + p]: true }, { merge: true });
   });
-  toast(`프린터${p}를 켰어요 (예약 ${restored}건 복구)`);
+  const ws = await getDocs(query(collection(db, "waits"), where("printer", "==", p)));
+  const wb = writeBatch(db); let wn = 0;
+  ws.docs.filter(d => d.data().status === "suspended" && d.data().endMs > Date.now()).forEach(d => { wb.update(d.ref, { status: "waiting" }); wn++; });
+  if (wn) await wb.commit();
+  toast(`프린터${p}를 켰어요 (예약 ${restored}건, 대기 ${wn}건 복구)`);
 }
 
 // 휴일·단축일 저장 + 기존 예약 정리
@@ -823,6 +1066,263 @@ async function saveDaySetting(date, type, endMin, note) {
     });
     if (n) await b.commit();
     toast(`단축일로 지정했어요${n ? ` (예약 ${n}건 승인 대기로 변경)` : ""}`);
+  }
+}
+
+/* ============ 3단계: 대기 ============ */
+const OFFER_MIN = 15;   // 차례가 오면 15분 안에 확정
+function overlaps(a, b) { return a.startMs < b.endMs && a.endMs > b.startMs; }
+function waitersFor(r) {
+  return S.dayWaits.filter(w => w.printer === r.printer && overlaps(w, r)).sort((a, b) => a.createdMs - b.createdMs);
+}
+function iAmWaiter(r) { return waitersFor(r).some(w => S.myWaits.has(w.id) || S.waitLive.has(w.id)); }
+function canSeeWaitList(r) { return S.myRes.has(r.id) || isAdmin(S.profile) || iAmWaiter(r); }
+
+async function createWait() {
+  const { printer, start, end } = S.sel;
+  const startMs = msOf(S.date, start), endMs = msOf(S.date, end);
+  const ref = doc(collection(db, "waits"));
+  const real = displayName(S.profile);
+  const b = writeBatch(db);
+  b.set(ref, { printer, startMs, endMs, days: daysSpanned(startMs, endMs), display: S.anon ? "익명" : real, anon: S.anon, status: "waiting", createdMs: Date.now() });
+  b.set(doc(db, "waits", ref.id, "private", "owner"), { uid: S.user.uid, realName: real });
+  b.set(doc(db, "users", S.user.uid, "myWaits", ref.id), { printer, startMs, endMs, anon: S.anon });
+  await b.commit();
+  S.sel = null; S.selWaitingEnd = false;
+  toast("대기를 걸었어요. 그 시간이 비면 메시지로 알려줄게요.");
+  render();
+}
+async function cancelWait(id) {
+  const w = S.waitLive.get(id) || S.dayWaits.find(x => x.id === id);
+  await updateDoc(doc(db, "waits", id), { status: "cancelled" });
+  if (S.myWaits.has(id)) await deleteDoc(doc(db, "users", S.user.uid, "myWaits", id));
+  if (w && w.status === "offered") offerFreed(w.printer, w.offerS, w.offerE);
+  toast("대기를 취소했어요");
+}
+// [s, e] 안에서 잠금 목록과 안 겹치는 가장 이른 빈 구간
+function freeGap(items, s, e) {
+  const busy = items.filter(it => it.s < e && it.e > s).sort((a, b) => a.s - b.s);
+  let cur = s;
+  for (const it of busy) { if (it.s - cur >= SLOT * MIN) return [cur, it.s]; cur = Math.max(cur, it.e); }
+  return e - cur >= SLOT * MIN ? [cur, e] : null;
+}
+// 시간이 비었을 때: 겹치는 대기자 중 먼저 건 사람에게 차례 알림
+// (취소 시각이 대기 희망 시간대 끝 30분 전을 지났으면 그 대기자는 건너뜀)
+async function offerFreed(printer, s, e) {
+  try {
+    const now = Date.now();
+    if (e <= now) return;
+    const snap = await getDocs(query(collection(db, "waits"), where("printer", "==", printer), where("status", "==", "waiting")));
+    const cands = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .filter(w => w.startMs < e && w.endMs > s && now <= w.endMs - 30 * MIN)
+      .sort((a, b) => a.createdMs - b.createdMs);
+    for (const w of cands) {
+      const os = Math.max(s, w.startMs, Math.ceil(now / (SLOT * MIN)) * SLOT * MIN), oe = Math.min(e, w.endMs);
+      if (oe - os < SLOT * MIN) continue;
+      const ok = await runTransaction(db, async (tx) => {
+        const wRef = doc(db, "waits", w.id);
+        const ws = await tx.get(wRef);
+        if (!ws.exists() || ws.data().status !== "waiting") return false;
+        const days = daysSpanned(os, oe);
+        const locks = await Promise.all(days.map(d => tx.get(doc(db, "locks", lockKey(printer, d)))));
+        const items = locks.flatMap(l => (l.exists() ? l.data().items || [] : []));
+        const gap = freeGap(items, os, oe);
+        if (!gap) return false;
+        tx.update(wRef, { status: "offered", offerS: gap[0], offerE: gap[1], offerExpiresMs: now + OFFER_MIN * MIN });
+        const g0 = new Date(gap[0]), g1 = new Date(gap[1]);
+        tx.set(noteRef(), noteData(w.id, `대기 차례가 왔어요! 프린터${printer} ${hm(g0.getHours() * 60 + g0.getMinutes())}–${hm(g1.getHours() * 60 + g1.getMinutes())}이 비었어요. ${OFFER_MIN}분 안에 확정해 주세요.`));
+        return true;
+      });
+      if (ok) return;
+    }
+  } catch (err) { console.warn("대기 알림 실패", err); }
+}
+// 확정 안 하고 시간이 지나면 다음 대기자에게 (누가 화면을 열든 그 사람 화면에서 처리)
+const expiring = new Set();
+function expireOffers(list) {
+  const now = Date.now();
+  list.filter(w => w.status === "offered" && w.offerExpiresMs < now && !expiring.has(w.id)).forEach(async w => {
+    expiring.add(w.id);
+    try {
+      await updateDoc(doc(db, "waits", w.id), { status: "expired" });
+      await addDoc(collection(db, "resNotes"), noteData(w.id, "확정 시간이 지나서 대기 차례가 다음 사람에게 넘어갔어요."));
+      offerFreed(w.printer, w.offerS, w.offerE);
+    } catch (e) { /* 다른 사람이 먼저 처리함 */ }
+  });
+}
+async function acceptOffer(id) {
+  const w = S.waitLive.get(id); if (!w || w.status !== "offered") throw new Error("이미 지난 차례예요.");
+  if (w.offerExpiresMs < Date.now()) throw new Error("확정 시간이 지났어요.");
+  if (w.ownerRes) throw new Error("밀려난 대기는 시간표에서 직접 예약해 주세요. 지금 그 시간이 비어 있어요.");
+  await createReservation({ printer: w.printer, startMs: w.offerS, endMs: w.offerE, anon: !!w.anon });
+  await updateDoc(doc(db, "waits", id), { status: "done" });
+  await deleteDoc(doc(db, "users", S.user.uid, "myWaits", id));
+  toast("예약을 확정했어요");
+}
+
+/* ============ 3단계: 메시지 ============ */
+// 방 종류: res(예약자에게) / wait(대기자에게) / admin(관리자 문의)
+// A = 방을 만든 사람(users/{uid}/myRooms로 찾음), B = 그 예약·대기의 주인 또는 관리자
+function lastRead() { try { return JSON.parse(localStorage.getItem("lastRead") || "{}"); } catch { return {}; } }
+function setRead(id) { try { const m = lastRead(); m[id] = Date.now(); localStorage.setItem("lastRead", JSON.stringify(m)); } catch { } }
+function roomAnonLocal(id) { try { const v = JSON.parse(localStorage.getItem("roomAnon") || "{}")[id]; return v ?? !!S.profile.anonDefault; } catch { return !!S.profile.anonDefault; } }
+function setRoomAnonLocal(id, v) { try { const m = JSON.parse(localStorage.getItem("roomAnon") || "{}"); m[id] = v; localStorage.setItem("roomAnon", JSON.stringify(m)); } catch { } }
+function allRooms() {
+  const m = new Map(S.rooms);
+  S.adminRooms.forEach(r => m.set(r.id, r));
+  return [...m.values()].sort((a, b) => (b.lastMs || 0) - (a.lastMs || 0));
+}
+function mySide(room) { return S.myRooms.has(room.id) ? "a" : "b"; }
+function myRoomAnon(room) { return mySide(room) === "a" ? !!S.myRooms.get(room.id)?.anon : (room.kind === "admin" ? false : roomAnonLocal(room.id)); }
+function roomTitle(room) { return mySide(room) === "a" ? room.bTitle : (room.aDisplay || "익명"); }
+function unreadCount() {
+  const lr = lastRead();
+  return allRooms().filter(r => r.lastMs && r.lastSide !== mySide(r) && r.lastMs > (lr[r.id] || 0)).length
+    + S.notes.filter(n => !n.roomId && (n.createdMs || 0) > (lr.__notes || 0)).length;
+}
+function myDisplay(anon) { return anon ? "익명" : displayName(S.profile); }
+
+// 예약·대기 주인에게 대화 열기 (이미 내가 연 방이 있으면 그 방으로)
+async function openRoomFor(kind, refId, bTitle, firstMsg) {
+  for (const [id, r] of S.myRooms) if (r.kind === kind && r.refId === refId) { S.openRoom = id; S.view = "msg"; watchRoom(id); if (firstMsg) await sendMsg(id, firstMsg.text, firstMsg.type, firstMsg.data); render(); return id; }
+  const anon = !!S.profile.anonDefault;
+  const ref = doc(collection(db, "rooms"));
+  const b = writeBatch(db);
+  b.set(ref, { kind, refId, bTitle, aDisplay: myDisplay(anon), createdMs: Date.now(), lastMs: 0 });
+  b.set(doc(db, "rooms", ref.id, "private", "a"), { uid: S.user.uid });
+  b.set(doc(db, "users", S.user.uid, "myRooms", ref.id), { kind, refId, anon });
+  b.set(noteRef(), { resId: refId, roomId: ref.id, text: "새 대화가 시작됐어요.", createdMs: Date.now(), createdAt: serverTimestamp() });
+  await b.commit();
+  S.myRooms.set(ref.id, { kind, refId, anon });
+  S.openRoom = ref.id; S.view = "msg"; watchRoom(ref.id);
+  if (firstMsg) await sendMsg(ref.id, firstMsg.text, firstMsg.type, firstMsg.data, anon);
+  render(); return ref.id;
+}
+async function openAdminRoom(to, text, anon) {
+  const names = [];
+  if (to.includes("teacher")) names.push(S.adminInfo.teacherName ? `${S.adminInfo.teacherName} 쌤` : "선생님 관리자");
+  if (to.includes("sa")) names.push(S.adminInfo.saName ? `기장 ${S.adminInfo.saName}` : "기장");
+  const ref = doc(collection(db, "rooms"));
+  const b = writeBatch(db);
+  b.set(ref, { kind: "admin", to, bTitle: `관리자 문의 · ${names.join(", ")}`, aDisplay: myDisplay(anon), createdMs: Date.now(), lastMs: 0 });
+  b.set(doc(db, "rooms", ref.id, "private", "a"), { uid: S.user.uid });
+  b.set(doc(db, "users", S.user.uid, "myRooms", ref.id), { kind: "admin", to, anon });
+  await b.commit();
+  S.myRooms.set(ref.id, { kind: "admin", to, anon });
+  await sendMsg(ref.id, text, "text", null, anon);
+  S.openRoom = ref.id; S.inquiry = null; render();
+}
+async function sendMsg(roomId, text, type = "text", data = null, anonOverride) {
+  const room = S.rooms.get(roomId) || S.adminRooms.find(r => r.id === roomId) || { id: roomId, kind: S.myRooms.get(roomId)?.kind };
+  const side = S.myRooms.has(roomId) ? "a" : "b";
+  const anon = anonOverride ?? myRoomAnon(room);
+  const ms = Date.now();
+  const b = writeBatch(db);
+  b.set(doc(collection(db, "rooms", roomId, "msgs")), { side, display: myDisplay(anon), anon, text, type, data: data || null, ms });
+  b.update(doc(db, "rooms", roomId), { lastMs: ms, lastText: text.slice(0, 60), lastSide: side });
+  await b.commit();
+  setRead(roomId);
+}
+function watchRoom(id) {
+  S.unsub.msgs && S.unsub.msgs();
+  S.roomMsgs = [];
+  if (!id) return;
+  S.unsub.msgs = onSnapshot(query(collection(db, "rooms", id, "msgs"), orderBy("ms"), limit(300)), s => {
+    S.roomMsgs = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    setRead(id); applyAcceptedExtends(); render();
+    const box = document.querySelector(".chat-body"); if (box) box.scrollTop = box.scrollHeight;
+  }, () => toast("대화를 열 수 없어요"));
+}
+async function toggleRoomAnon(roomId) {
+  const room = S.rooms.get(roomId) || S.adminRooms.find(r => r.id === roomId);
+  const cur = myRoomAnon(room);
+  if (cur && !confirm(`실명으로 바꿀까요?\n이 대화에서 상대에게 ${displayName(S.profile)}(으)로 보여요. 앞서 보낸 메시지는 익명으로 남아요.`)) return;
+  if (mySide(room) === "a") {
+    const b = writeBatch(db);
+    b.update(doc(db, "users", S.user.uid, "myRooms", roomId), { anon: !cur });
+    b.update(doc(db, "rooms", roomId), { aDisplay: myDisplay(!cur) });
+    await b.commit();
+  } else { setRoomAnonLocal(roomId, !cur); render(); }
+}
+
+/* ---------- 회수 부탁 / 연장 요청 ---------- */
+function nextReservation(r) {
+  return S.dayRes.filter(x => x.printer === r.printer && x.id !== r.id && x.startMs >= r.endMs - 1).sort((a, b) => a.startMs - b.startMs)[0];
+}
+async function askFavor(resId) {
+  const r = S.dayRes.find(x => x.id === resId); const nx = r && nextReservation(r);
+  if (!nx) { toast("뒤에 예약한 사람이 없어요"); return; }
+  await openRoomFor("res", nx.id, nx.display, { text: `프린터${r.printer} 출력물이 ${hm(new Date(r.endMs).getHours() * 60 + new Date(r.endMs).getMinutes())}에 끝나는데 바로 회수하러 못 갈 것 같아요. 대신 떼서 옆에 놓아주실 수 있을까요?`, type: "favor" });
+}
+async function requestExtend() {
+  const orig = S.dayRes.find(r => r.id === S.editingId);
+  const newEnd = msOf(S.date, S.sel.end);
+  const nx = orig && nextReservation(orig);
+  if (!nx || newEnd <= nx.startMs) return;
+  if (newEnd >= nx.endMs) { toast("뒤 예약을 전부 덮는 연장은 요청할 수 없어요"); return; }
+  const blockers = S.dayRes.filter(x => x.printer === orig.printer && x.id !== orig.id && x.id !== nx.id && x.startMs < newEnd && x.endMs > orig.endMs);
+  if (blockers.length) { toast("뒤 예약 하나와만 겹칠 때 요청할 수 있어요"); return; }
+  const e = new Date(newEnd), ns = new Date(nx.startMs);
+  await openRoomFor("res", nx.id, nx.display, { text: `제 출력이 늦어져서 ${hm(e.getHours() * 60 + e.getMinutes())}까지 연장하고 싶어요. 수락해 주시면 ${hm(ns.getHours() * 60 + ns.getMinutes())} 시작이 ${hm(e.getHours() * 60 + e.getMinutes())} 시작으로 바뀌어요(끝나는 시각은 그대로). 괜찮을까요?`, type: "extend", data: { fromRes: orig.id, toRes: nx.id, newEnd } });
+  S.editingId = null; S.extendOnly = false; S.sel = null;
+}
+// B가 답하기: favor(해줄게요/어려워요), extend(수락/거절)
+async function answerMsg(roomId, msgId, value) {
+  const m = S.roomMsgs.find(x => x.id === msgId); if (!m) return;
+  if (m.type === "extend" && value === "yes") {
+    // 내 예약(뒤 예약) 시작을 늦춤 → 요청한 사람 화면에서 연장이 자동으로 적용됨
+    await shiftStart(m.data.toRes, m.data.newEnd);
+  }
+  const label = m.type === "extend" ? (value === "yes" ? "연장을 수락했어요. 제 시작 시각을 늦췄어요." : "죄송해요, 연장은 어려워요.") : (value === "yes" ? "네, 제가 떼서 놓아둘게요!" : "죄송해요, 저도 어려워요.");
+  await sendMsg(roomId, label, "answer", { ref: msgId, value });
+}
+async function shiftStart(resId, newStart) {
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, "reservations", resId);
+    const sn = await tx.get(ref);
+    if (!sn.exists() || !["confirmed", "pending"].includes(sn.data().status)) throw new Error("예약이 이미 없어요.");
+    const r = sn.data();
+    if (r.startMs <= Date.now()) throw new Error("이미 시작한 예약이라 바꿀 수 없어요.");
+    if (newStart >= r.endMs) throw new Error("그렇게 늦추면 예약이 없어져요.");
+    const days = daysSpanned(newStart, r.endMs);
+    const keys = [...new Set([...r.days, ...days])].map(d => lockKey(r.printer, d));
+    const locks = await Promise.all(keys.map(k => tx.get(doc(db, "locks", k))));
+    tx.update(ref, { startMs: newStart, days, updatedAt: serverTimestamp() });
+    tx.set(doc(db, "users", S.user.uid, "myReservations", resId), { printer: r.printer, startMs: newStart, endMs: r.endMs, anon: !!r.anon });
+    keys.forEach((k, i) => {
+      const items = (locks[i].exists() ? locks[i].data().items || [] : []).filter(it => it.id !== resId);
+      if (days.map(d => lockKey(r.printer, d)).includes(k)) items.push({ id: resId, s: newStart, e: r.endMs });
+      tx.set(doc(db, "locks", k), { items });
+    });
+  });
+}
+// 내가 보낸 연장 요청이 수락되면 내 예약 끝 시각을 늘림 (한 번만)
+async function applyAcceptedExtends() {
+  for (const m of S.roomMsgs) {
+    if (m.type !== "extend" || !S.myRes.has(m.data?.fromRes)) continue;
+    const ans = S.roomMsgs.find(x => x.type === "answer" && x.data?.ref === m.id);
+    if (!ans || ans.data.value !== "yes") continue;
+    const key = "ext_" + m.id; try { if (localStorage.getItem(key)) continue; localStorage.setItem(key, "1"); } catch { }
+    try {
+      await runTransaction(db, async (tx) => {
+        const ref = doc(db, "reservations", m.data.fromRes);
+        const sn = await tx.get(ref); if (!sn.exists()) return;
+        const r = sn.data(); if (r.endMs >= m.data.newEnd) return;
+        const days = daysSpanned(r.startMs, m.data.newEnd);
+        const keys = [...new Set([...r.days, ...days])].map(d => lockKey(r.printer, d));
+        const locks = await Promise.all(keys.map(k => tx.get(doc(db, "locks", k))));
+        const all = locks.flatMap(l => (l.exists() ? l.data().items || [] : [])).filter(it => it.id !== m.data.fromRes);
+        if (all.some(it => it.s < m.data.newEnd && it.e > r.endMs)) throw new Error("연장할 시간이 아직 비어 있지 않아요.");
+        tx.update(ref, { endMs: m.data.newEnd, days, status: isNight(r.startMs, m.data.newEnd) ? "pending" : r.status, updatedAt: serverTimestamp() });
+        tx.set(doc(db, "users", S.user.uid, "myReservations", m.data.fromRes), { printer: r.printer, startMs: r.startMs, endMs: m.data.newEnd, anon: !!r.anon });
+        keys.forEach((k, i) => {
+          const items = (locks[i].exists() ? locks[i].data().items || [] : []).filter(it => it.id !== m.data.fromRes);
+          if (days.map(d => lockKey(r.printer, d)).includes(k)) items.push({ id: m.data.fromRes, s: r.startMs, e: m.data.newEnd });
+          tx.set(doc(db, "locks", k), { items });
+        });
+      });
+      toast("연장이 수락돼서 예약을 늘렸어요");
+    } catch (err) { try { localStorage.removeItem(key); } catch { } toast(err.message); }
   }
 }
 
