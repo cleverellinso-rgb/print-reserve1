@@ -534,7 +534,11 @@ function notesView() {
       ...S.notes.filter(n => !n.roomId).map(n => {
         const w = S.waitLive.get(n.resId);
         const offer = w && w.status === "offered" && w.offerExpiresMs > Date.now() && !w.ownerRes;
-        return { ms: n.createdMs || 0, html: bubble({ display: "관리자", text: n.text, ms: n.createdMs || 0, btns: offer ? `<div class="qa"><button class="btn primary" data-act="acceptOffer" data-v="${w.id}">확정하기</button></div>` : "" }, false, `<span class="auto">자동 알림</span>`) };
+        const r = S.myLive.get(n.resId);
+        const live = r && ["confirmed", "pending"].includes(r.status) && r.endMs > Date.now();
+        const btns = [offer ? `<button class="btn primary" data-act="acceptOffer" data-v="${w.id}">확정하기</button>` : "",
+          live ? `<button class="btn" data-act="openDay" data-v="${ymd(new Date(r.startMs))}">예약 보러 가기</button>` : ""].join("");
+        return { ms: n.createdMs || 0, html: bubble({ display: "관리자", text: n.text, ms: n.createdMs || 0, btns: btns ? `<div class="qa">${btns}</div>` : "" }, false, `<span class="auto">자동 알림</span>`) };
       }),
       ...(adminId ? S.roomMsgs.map(m => ({ ms: m.ms, html: bubble(m, m.side === "a") })) : [])
     ].sort((x, y) => x.ms - y.ms);
@@ -699,10 +703,11 @@ function noticeView() {
   const editing = S.noticeEdit; // null | "new" | id
   const cur = editing && editing !== "new" ? list.find(n => n.id === editing) : null;
   const form = editing ? `<form class="card notice-form" data-form="notice">
+      <strong style="font-size:15px">${cur ? "공지 수정" : "새 공지"}</strong>
       <label class="field">제목<input name="title" required maxlength="60" value="${esc(cur?.title || "")}"></label>
       <label class="field">내용<textarea name="body" class="ta" rows="5" maxlength="2000" required>${esc(cur?.body || "")}</textarea></label>
       <label class="check"><input type="checkbox" name="pinned" ${cur?.pinned ? "checked" : ""}> 맨 위에 고정</label>
-      <div class="irow"><button class="btn" type="button" data-act="noticeCancel">취소</button><button class="btn primary" type="submit">${cur ? "수정 저장" : "올리기"}</button></div>
+      <div class="form-btns"><button class="btn" type="button" data-act="noticeCancel">취소</button><button class="btn primary" type="submit">저장하기</button></div>
     </form>` : "";
   const items = list.map(n => {
     const d = new Date(n.createdMs), open = S.noticeOpen === n.id;
@@ -714,14 +719,14 @@ function noticeView() {
       ${A ? `<button class="kebab" data-act="noticeMenu" data-v="${n.id}" aria-label="공지 메뉴" aria-haspopup="menu" aria-expanded="${S.noticeMenu === n.id}">${I.dots}</button>` : ""}
       ${A && S.noticeMenu === n.id ? `<div class="menu" role="menu" style="top:40px;right:8px">
         <button role="menuitem" data-act="noticeEdit" data-v="${n.id}">수정</button>
-        <button role="menuitem" data-act="noticePin" data-v="${n.id}">${n.pinned ? "고정 해제" : "맨 위에 고정"}</button>
+        <button role="menuitem" data-act="noticePin" data-v="${n.id}">${n.pinned ? "고정 풀기" : "고정하기"}</button>
         <button role="menuitem" class="danger" data-act="noticeDel" data-v="${n.id}">삭제</button></div>` : ""}
     </article>`;
   }).join("");
   const rules = rulesList();
   const rulesBox = S.rulesEdit
     ? `<form data-form="rules" class="list"><label class="field">한 줄에 하나씩<textarea name="items" class="ta" rows="8" maxlength="2000">${esc(rules.join("\n"))}</textarea></label>
-        <div class="irow"><button class="btn" type="button" data-act="rulesCancel">취소</button><button class="btn primary" type="submit">저장</button></div></form>`
+        <div class="form-btns"><button class="btn" type="button" data-act="rulesCancel">취소</button><button class="btn primary" type="submit">저장하기</button></div></form>`
     : `<ol class="rules-list">${rules.map(r => `<li>${esc(r)}</li>`).join("")}</ol>`;
   return `<div class="head"><h1>안내</h1>
       <div class="admin-chips">
@@ -893,7 +898,7 @@ document.addEventListener("click", async (e) => {
     else if (act === "accountsClose") { S.accounts = false; render(); }
     else if (act === "accTab") { S.accTab = v; render(); }
     else if (act === "delUser") { const u = (S.allUsers || []).find(x => x.uid === v); if (u && confirm(`${u.name} 계정을 삭제할까요? 되돌릴 수 없어요.`)) { await deleteDoc(doc(db, "users", v)); toast("삭제했어요"); } }
-    else if (act === "noticeNew") { S.noticeEdit = "new"; render(); }
+    else if (act === "noticeNew") { S.noticeEdit = "new"; render(); document.querySelector(".notice-card .scroll")?.scrollTo(0, 0); }
     else if (act === "noticeMenu") { S.noticeMenu = S.noticeMenu === v ? null : v; render(); return; }
     else if (act === "noticePin") { const n = (S.notices || []).find(x => x.id === v); S.noticeMenu = null; if (n) { await updateDoc(doc(db, "notices", v), { title: n.title, body: n.body, pinned: !n.pinned }); toast(n.pinned ? "고정을 풀었어요" : "맨 위에 고정했어요"); } }
     else if (act === "noticeEdit") { S.noticeEdit = v; S.noticeMenu = null; render(); }

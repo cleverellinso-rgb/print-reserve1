@@ -409,3 +409,11 @@ select{appearance:none;-webkit-appearance:none;padding-right:40px !important;
 .notice{position:relative;padding-right:44px}
 .notice .kebab{top:8px;right:6px}
 .btn.sm{height:32px;padding:0 12px;font-size:13px;border-radius:9px}
+
+/* 제목 왼쪽 + 버튼 오른쪽 위 (모든 화면 공통) */
+.between{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.card > .between h1{margin:0}
+.form-btns{display:flex;justify-content:flex-end;gap:8px}
+.form-btns .btn{height:42px}
+.notice-form{gap:12px}
+.notice-form .ta{width:100%}
