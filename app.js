@@ -242,7 +242,11 @@ function render() {
   if (!S.profile) { app.innerHTML = signupView(); return; }
   if (S.profile.role === "teacher" && !S.profile.approved && !isAdmin(S.profile)) { app.innerHTML = teacherWaitView(); return; }
   const keepScroll = document.querySelector(".tt-scroll")?.scrollTop;
+  // 다시 그려도 스크롤 위치 유지 (선택지를 누를 때마다 위로 튀지 않게)
+  const KEEP = [".settings", ".admin-page .scroll", ".day-form", ".day-list", ".notice-page .scroll", ".me-body", ".me-day", ".rooms", ".msg-page .chat-body", ".me-page", ".panel"];
+  const kept = KEEP.map(sel => [...document.querySelectorAll(sel)].map(el => el.scrollTop));
   app.innerHTML = `<div class="shell">${navView()}<div class="page">${pageView()}</div></div>`;
+  KEEP.forEach((sel, i) => document.querySelectorAll(sel).forEach((el, j) => { if (kept[i][j]) el.scrollTop = kept[i][j]; }));
   const sc = document.querySelector(".tt-scroll");
   if (sc && S.focusMs != null) {
     // "예약 보러 가기": 그 예약 시작 시각이 화면 위쪽에 오게
