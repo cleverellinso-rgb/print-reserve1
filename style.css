@@ -433,3 +433,19 @@ select{appearance:none;-webkit-appearance:none;padding-right:40px !important;
 
 .bad{border-color:#D92D20 !important;box-shadow:0 0 0 3px rgba(217,45,32,.15)}
 .field input:not(.bad),.ta:not(.bad){transition:border-color .2s}
+
+/* 익명 실명 (선생님 관리자·제작자 화면) */
+.real{display:inline-block;font-size:11px;font-weight:700;color:#6941C6;background:#F4F0FF;padding:0 6px;border-radius:6px;margin-left:2px}
+/* 사용 기록 받기 창 */
+.admin-page ~ .sheet-back,.sheet-back{position:fixed}
+.settings.export{position:fixed;top:80px;right:24px;width:400px}
+@media (orientation: portrait), (max-width: 760px){ .settings.export{left:12px;right:12px;width:auto;top:auto;bottom:76px} }
+
+/* 사용 기록: 달 선택 체크박스 */
+.months{border:0;margin:0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.months legend{font-size:13px;font-weight:500;color:var(--muted);margin-bottom:6px;padding:0}
+.mbox{display:flex;align-items:center;gap:6px;border:1px solid var(--line2);border-radius:10px;padding:8px 10px;font-size:14px;cursor:pointer;background:#fff}
+.mbox input{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+.mbox.on{border-color:var(--accent);background:#F7F9FF;color:var(--accent-ink);font-weight:700}
+.mbox.all{grid-column:1 / -1}
+.settings.export{max-height:calc(100dvh - 100px);overflow-y:auto}
