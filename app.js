@@ -228,7 +228,9 @@ function watchDay() {
     if (S.view === "day") render();
   });
   S.unsub.day = onSnapshot(query(collection(db, "reservations"), where("days", "array-contains-any", [S.date, ymd(addDays(parseYmd(S.date), 1))])), s => {
-    S.dayRes = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => r.status === "confirmed" || r.status === "pending");
+    const all = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    S.dayRes = all.filter(r => r.status === "confirmed" || r.status === "pending");
+    S.daySusp = all.filter(r => r.status === "suspended");   // 프린터 중지로 보류된 예약: 빗금 쳐서 보여주기만
     if (S.view === "day") render();
   });
 }
@@ -242,7 +244,13 @@ function render() {
   const keepScroll = document.querySelector(".tt-scroll")?.scrollTop;
   app.innerHTML = `<div class="shell">${navView()}<div class="page">${pageView()}</div></div>`;
   const sc = document.querySelector(".tt-scroll");
-  if (sc) sc.scrollTop = keepScroll ?? defaultScroll();
+  if (sc && S.focusMs != null) {
+    // "예약 보러 가기": 그 예약 시작 시각이 화면 위쪽에 오게
+    const min = (S.focusMs - msOf(S.date, 0)) / MIN;
+    sc.scrollTop = Math.max(0, (min - DAY_START) / SLOT * 16 - 48);
+    S.focusMs = null;
+    setTimeout(() => { S.focusId = null; document.querySelectorAll(".blk.focus").forEach(b => b.classList.remove("focus")); }, 2500);
+  } else if (sc) sc.scrollTop = keepScroll ?? defaultScroll();
 }
 function defaultScroll() {
   const now = new Date();
@@ -387,12 +395,19 @@ function dayView() {
       slots += `<button class="slot${past ? " past" : ""}${min >= 1440 ? " nx" : ""}" style="top:${i * slotPx}px" data-act="slot" data-p="${p}" data-m="${min}" ${past || !on ? "disabled" : ""} aria-label="프린터${p} ${min >= 1440 ? "다음 날 " : ""}${hm(min)}"></button>`;
     }
     let menuHtml = "";
-    const blocks = S.dayRes.filter(r => r.printer === p).map(r => {
+    const susp = (S.daySusp || []).filter(r => r.printer === p).map(r => {
+      const vs = Math.max(r.startMs, msOf(ds, DAY_START)), ve = Math.min(r.endMs, msOf(ds, VIEW_END));
+      if (ve <= vs) return "";
+      const mine = S.myRes.has(r.id);
+      return `<div class="blk suspended${mine ? " mine" : ""}${S.focusId === r.id ? " focus" : ""}" style="top:${top(vs)}px;height:${Math.max(slotPx, top(ve) - top(vs))}px">
+        <strong>${esc(r.display)}${mine ? " (나)" : ""}</strong><span class="t">${fmtRange(r)}</span><span class="chip" style="background:#FEF3F2;color:#B42318">프린터 중지로 보류</span></div>`;
+    }).join("");
+    const blocks = susp + S.dayRes.filter(r => r.printer === p).map(r => {
       const vs = Math.max(r.startMs, msOf(ds, DAY_START)), ve = Math.min(r.endMs, msOf(ds, VIEW_END));
       if (ve <= vs) return "";
       const mine = S.myRes.has(r.id);
       const editing = S.editingId === r.id;   // 수정·연장 중인 내 예약은 흐리게 + 눌러도 통과해서 아래 칸이 눌리게
-      const cls = ["blk", mine ? "mine" : "", r.status === "pending" ? "pending" : "", editing ? "editing" : ""].join(" ");
+      const cls = ["blk", mine ? "mine" : "", r.status === "pending" ? "pending" : "", editing ? "editing" : "", S.focusId === r.id ? "focus" : ""].join(" ");
       const items = menuItems(r, mine, now);
       if (S.menuOpen === r.id) menuHtml = `<div class="menu" role="menu" style="top:${top(vs) + 30}px">${items.map(([a, l, danger]) => `<button role="menuitem" data-act="${a}" data-v="${r.id}"${danger ? ' class="danger"' : ""}>${l}</button>`).join("")}</div>`;
       if (S.waitPop === r.id && canSeeWaitList(r)) menuHtml = `<div class="menu waitpop" role="region" aria-label="대기자 목록" style="top:${top(vs) + 30}px">
@@ -535,9 +550,8 @@ function notesView() {
         const w = S.waitLive.get(n.resId);
         const offer = w && w.status === "offered" && w.offerExpiresMs > Date.now() && !w.ownerRes;
         const r = S.myLive.get(n.resId);
-        const live = r && ["confirmed", "pending"].includes(r.status) && r.endMs > Date.now();
         const btns = [offer ? `<button class="btn primary" data-act="acceptOffer" data-v="${w.id}">확정하기</button>` : "",
-          live ? `<button class="btn" data-act="openDay" data-v="${ymd(new Date(r.startMs))}">예약 보러 가기</button>` : ""].join("");
+          r ? `<button class="btn" data-act="goRes" data-v="${r.id}">예약 보러 가기</button>` : ""].join("");
         return { ms: n.createdMs || 0, html: bubble({ display: "관리자", text: n.text, ms: n.createdMs || 0, btns: btns ? `<div class="qa">${btns}</div>` : "" }, false, `<span class="auto">자동 알림</span>`) };
       }),
       ...(adminId ? S.roomMsgs.map(m => ({ ms: m.ms, html: bubble(m, m.side === "a") })) : [])
@@ -810,7 +824,7 @@ function meView() {
       ${it.kind === "wait" && it.status === "offered" ? `<br><span class="hint" style="color:var(--accent-ink)">${hm(new Date(it.offerExpiresMs).getHours() * 60 + new Date(it.offerExpiresMs).getMinutes())}까지 확정하세요</span>` : ""}</span>
       ${it.kind === "wait" && it.status === "offered" && !it.ownerRes ? `<button class="btn primary" data-act="acceptOffer" data-v="${it.id}">확정</button>` : ""}
       ${it.kind === "wait" && !it.ownerRes ? `<button class="btn" data-act="waitCancel" data-v="${it.id}">대기 취소</button>` : ""}
-      <button class="btn" data-act="openDay" data-v="${ymd(new Date(it.startMs))}">보기</button></div>`;
+      <button class="btn" data-act="goRes" data-v="${it.id}">보기</button></div>`;
   }).join("");
 
   const head = S.meEdit
@@ -867,6 +881,16 @@ document.addEventListener("click", async (e) => {
     else if (act === "go") { S.view = v; S.accounts = false; S.sel = null; S.editingId = null; S.extendOnly = false; S.waitPop = null; S.settingsOpen = false; if (v === "msg") { if (!S.openRoom && !matchMedia("(orientation: portrait), (max-width: 760px)").matches) S.openRoom = "__admin"; watchRoom(S.openRoom === "__admin" ? myAdminRoomId() : S.openRoom); } render(); }
     else if (act === "month") { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + Number(v), 1); watchMonth(); render(); }
     else if (act === "thisMonth") { S.month = firstOfMonth(new Date()); watchMonth(); render(); }
+    else if (act === "goRes") {
+      // 내 예약으로 바로 가기: 살아있는 예약이면 그 날짜·그 시각으로, 아니면 안내만
+      const r = S.myLive.get(v) || S.dayRes.find(x => x.id === v) || S.waitLive.get(v);
+      if (!r) { toast("예약을 찾을 수 없어요"); return; }
+      const st = r.status;
+      if (["cancelled", "rejected", "pushed", "expired", "done"].includes(st)) { toast(st === "pushed" ? "밀려난 예약이에요" : st === "rejected" ? "거절된 예약이에요" : "취소된 예약이에요"); return; }
+      if (r.endMs <= Date.now()) { toast("이미 끝난 예약이에요"); return; }
+      S.date = ymd(new Date(r.startMs)); S.view = "day"; S.sel = null; S.editingId = null; S.extendOnly = false; S.waitPop = null;
+      S.focusMs = r.startMs; S.focusId = v; watchDay(); render();
+    }
     else if (act === "openDay") { S.date = v; S.view = "day"; S.sel = null; S.editingId = null; S.extendOnly = false; S.selWaitingEnd = false; S.waitPop = null; S.anon = !!S.profile.anonResDefault; watchDay(); render(); }
     else if (act === "day") {
       let d = addDays(parseYmd(S.date), Number(v));

@@ -417,3 +417,16 @@ select{appearance:none;-webkit-appearance:none;padding-right:40px !important;
 .form-btns .btn{height:42px}
 .notice-form{gap:12px}
 .notice-form .ta{width:100%}
+
+/* 공지 작성 칸이 길어져도 안 잘리게: 줄어들지 않고 목록과 같이 스크롤, 내용칸은 너무 길면 자체 스크롤 */
+.notice-page .notice-form{flex:none;overflow:visible;min-height:auto}
+.notice-page .notice{flex:none}
+.notice-form .ta{max-height:40dvh;overflow-y:auto}
+.notice-form .form-btns{position:sticky;bottom:0;background:#fff;padding-top:8px}
+
+/* 프린터 중지로 보류된 예약: 그대로 보이되 위에 반투명 빗금 */
+.blk.suspended{opacity:.85;pointer-events:none}
+.blk.suspended::after{content:"";position:absolute;inset:0;border-radius:inherit;background:repeating-linear-gradient(135deg,rgba(240,68,56,.22) 0 6px,rgba(255,255,255,.35) 6px 12px);pointer-events:none}
+/* 예약 보러 가기로 왔을 때 잠깐 반짝 */
+.blk.focus{box-shadow:0 0 0 3px rgba(43,91,224,.45);animation:pulse 1.2s ease-in-out 2}
+@keyframes pulse{50%{box-shadow:0 0 0 7px rgba(43,91,224,.15)}}
