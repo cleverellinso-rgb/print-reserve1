@@ -520,9 +520,12 @@ function notesView() {
       ${r.lastMs && r.lastSide !== mySide(r) && r.lastMs > (lr[r.id] || 0) ? `<i class="ud"></i>` : ""}</button>`).join("")}
   </aside>`;
 
-  const bubble = (m, mine, extra = "") => `<div class="bub ${mine ? "me" : ""}${m.type && m.type !== "text" && m.type !== "answer" ? " special" : ""}">
+  // 내 메시지는 옆의 ⋮를 누르면 "삭제"가 나옴 (삭제하면 상대 화면에서도 사라지고, 목록 미리보기·안 읽음 표시도 같이 정리됨)
+  const bubble = (m, mine, extra = "") => `<div class="bub-row ${mine ? "me" : ""}">
+      ${mine && m.id ? `<span class="bub-act">${S.msgMenu === m.id ? `<button class="btn danger-sm" data-act="msgDel" data-v="${m.id}">삭제</button>` : ""}<button class="iconbtn sm" data-act="msgMenu" data-v="${m.id}" aria-label="메시지 메뉴">${I.dots}</button></span>` : ""}
+      <div class="bub ${mine ? "me" : ""}${m.type && m.type !== "text" && m.type !== "answer" ? " special" : ""}">
       ${!mine ? `<span class="who">${esc(m.display)}</span>` : ""}${extra}
-      <span class="txt">${esc(m.text)}</span>${m.btns || ""}<span class="tm">${tm(m.ms)}</span></div>`;
+      <span class="txt">${esc(m.text)}</span>${m.btns || ""}<span class="tm">${tm(m.ms)}</span></div></div>`;
 
   let main = "";
   if (isAdminView) {
@@ -617,21 +620,25 @@ function adminView() {
       <div class="scroll list">${T ? "" : `<p class="hint" style="margin:0">승인은 선생님 관리자만 할 수 있어요.</p>`}${waitT || `<p class="empty">신청이 없어요.</p>`}</div></section>
 
     <section class="card a-day"><h1>휴일 · 단축일</h1>
-      <div class="scroll">
+      <div class="day-split">
+      <div class="day-form">
       <form class="list" data-form="day">
-        <label class="field">날짜<input type="date" name="date" required min="${today}"></label>
-        <label class="field">종류<select name="type"><option value="short">단축 (일과 종료 변경)</option><option value="holiday">휴일 (예약 막기)</option></select></label>
+        <div class="row2"><label class="field">날짜<input type="date" name="date" required min="${today}"></label>
+          <label class="field">종류<select name="type"><option value="short">단축 (일과 종료 변경)</option><option value="holiday">휴일 (예약 막기)</option></select></label></div>
         <div class="row2"><label class="field">단축일 일과 종료<input type="time" name="end" step="600" value="12:20"></label>
           <label class="field">메모<input name="note" maxlength="20" placeholder="예: 기말고사"></label></div>
-        <button class="btn primary" type="submit">추가</button>
+        <button class="btn primary" type="submit">등록</button>
         <p class="hint" style="margin:0">휴일로 지정하면 그날 시작하는 예약은 취소되고, 단축일로 바뀌어 밤샘이 된 예약은 승인 대기로 바뀌어요. 주말은 자동으로 막혀요.</p>
       </form>
-      <div class="list">
-        <form class="iform" data-form="neis"><label for="f-neis">나이스 인증키 (휴일 자동 불러오기)</label>
-          <div class="irow"><input id="f-neis" name="key" value="${esc(S.school?.neisKey || "")}" placeholder="open.neis.go.kr에서 무료 발급" autocomplete="off"><button class="btn" type="submit">저장</button></div>
-          <span class="hint">${S.school?.syncedMs ? `마지막으로 불러온 날: ${dateLabel(ymd(new Date(S.school.syncedMs)))} · 일주일마다 자동으로 다시 불러와요` : "키를 넣으면 앞으로 4개월 휴업일·공휴일을 자동으로 휴일로 지정해요"}</span></form>
-        ${S.school?.neisKey ? `<button class="btn" data-act="neisSync" ${S.neisRunning ? "disabled" : ""}>${S.neisRunning ? "불러오는 중…" : "지금 나이스에서 불러오기"}</button>` : ""}
-        ${days}</div></div></section>
+      <form class="iform" data-form="neis"><label for="f-neis">나이스 인증키 (휴일 자동 불러오기)</label>
+        ${S.profile.creator
+          ? `<div class="irow"><input id="f-neis" name="key" value="${esc(S.school?.neisKey || "")}" placeholder="open.neis.go.kr에서 무료 발급" autocomplete="off"><button class="btn" type="submit">저장</button></div>`
+          : `<div class="irow"><input id="f-neis" value="${S.school?.neisKey ? "****" : "미등록"}" disabled><span class="hint" style="flex:none">제작자만 바꿀 수 있어요</span></div>`}
+        <span class="hint">${S.school?.syncedMs ? `마지막으로 불러온 날: ${dateLabel(ymd(new Date(S.school.syncedMs)))} · 일주일마다 자동으로 다시 불러와요` : "키를 넣으면 앞으로 4개월 휴업일·공휴일을 자동으로 휴일로 지정해요"}</span></form>
+      ${S.school?.neisKey ? `<button class="btn" data-act="neisSync" ${S.neisRunning ? "disabled" : ""}>${S.neisRunning ? "불러오는 중…" : "지금 나이스에서 불러오기"}</button>` : ""}
+      </div>
+      <div class="day-list"><span class="hint">등록된 날 (나이스에서 불러온 날 포함)</span>${days || `<p class="empty">등록된 날이 없어요.</p>`}</div>
+      </div></section>
 
     <section class="card a-info"><h1>관리자 정보</h1>
       <div class="scroll">
@@ -703,8 +710,12 @@ function noticeView() {
       <button class="notice-h" data-act="noticeOpen" data-v="${n.id}" aria-expanded="${open}">
         ${fresh(n.createdMs) ? `<span class="chip new">NEW</span>` : ""}${n.pinned ? `<span class="chip pin">고정</span>` : ""}<strong>${esc(n.title)}</strong></button>
       <p class="${open ? "" : "clamp"}">${esc(n.body)}</p>
-      <div class="notice-f"><span class="hint">${esc(n.author || "관리자")} · ${d.getMonth() + 1}월 ${d.getDate()}일</span>
-        ${A ? `<button class="linkbtn" data-act="noticeEdit" data-v="${n.id}">수정</button><button class="linkbtn danger" data-act="noticeDel" data-v="${n.id}">삭제</button>` : ""}</div>
+      <div class="notice-f"><span class="hint">${esc(n.author || "관리자")} · ${d.getMonth() + 1}월 ${d.getDate()}일</span></div>
+      ${A ? `<button class="kebab" data-act="noticeMenu" data-v="${n.id}" aria-label="공지 메뉴" aria-haspopup="menu" aria-expanded="${S.noticeMenu === n.id}">${I.dots}</button>` : ""}
+      ${A && S.noticeMenu === n.id ? `<div class="menu" role="menu" style="top:40px;right:8px">
+        <button role="menuitem" data-act="noticeEdit" data-v="${n.id}">수정</button>
+        <button role="menuitem" data-act="noticePin" data-v="${n.id}">${n.pinned ? "고정 해제" : "맨 위에 고정"}</button>
+        <button role="menuitem" class="danger" data-act="noticeDel" data-v="${n.id}">삭제</button></div>` : ""}
     </article>`;
   }).join("");
   const rules = rulesList();
@@ -718,9 +729,10 @@ function noticeView() {
         <span class="achip"><span class="chip" style="background:#F0F2F5;color:var(--muted)">기장</span><strong>${esc(ai.saName || "미지정")}</strong><span class="hint">${ai.saNo ? splitNo(ai.saNo) : ""}</span></span>
       </div></div>
     <div class="notice-page">
-      <section class="card"><div class="between"><h1 style="font-size:18px">공지사항</h1>${A && !editing ? `<button class="btn" data-act="noticeNew">+ 새 공지</button>` : ""}</div>
-        <div class="scroll">${form}${items || `<p class="empty">공지가 없어요.</p>`}</div></section>
-      <section class="card"><div class="between"><h1 style="font-size:18px">주의사항</h1>${A && !S.rulesEdit ? `<button class="btn" data-act="rulesEdit">수정</button>` : ""}</div>
+      <section class="card notice-card"><h1 style="font-size:18px">공지사항</h1>
+        <div class="scroll">${form}${items || `<p class="empty">공지가 없어요.</p>`}</div>
+        ${A && !editing ? `<button class="fab" data-act="noticeNew" aria-label="새 공지 쓰기"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>` : ""}</section>
+      <section class="card"><div class="between"><h1 style="font-size:18px">주의사항</h1>${A && !S.rulesEdit ? `<button class="btn sm" data-act="rulesEdit">수정</button>` : ""}</div>
         <div class="scroll">${rulesBox}<p class="hint" style="margin:0">예약창에는 위의 1~3번이 짧게 보여요.</p></div></section>
     </div>`;
 }
@@ -838,6 +850,7 @@ function meView() {
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-act]");
   if (S.menuOpen && (!el || el.dataset.act !== "menu")) { S.menuOpen = null; if (!el) { render(); return; } }
+  if (S.noticeMenu && (!el || el.dataset.act !== "noticeMenu")) { S.noticeMenu = null; if (!el) { render(); return; } }
   if (S.waitPop && !e.target.closest(".waitpop") && (!el || el.dataset.act !== "waitPop")) { S.waitPop = null; if (!el) { render(); return; } }
   if (!el) return;
   const act = el.dataset.act, v = el.dataset.v;
@@ -881,10 +894,12 @@ document.addEventListener("click", async (e) => {
     else if (act === "accTab") { S.accTab = v; render(); }
     else if (act === "delUser") { const u = (S.allUsers || []).find(x => x.uid === v); if (u && confirm(`${u.name} 계정을 삭제할까요? 되돌릴 수 없어요.`)) { await deleteDoc(doc(db, "users", v)); toast("삭제했어요"); } }
     else if (act === "noticeNew") { S.noticeEdit = "new"; render(); }
-    else if (act === "noticeEdit") { S.noticeEdit = v; render(); }
+    else if (act === "noticeMenu") { S.noticeMenu = S.noticeMenu === v ? null : v; render(); return; }
+    else if (act === "noticePin") { const n = (S.notices || []).find(x => x.id === v); S.noticeMenu = null; if (n) { await updateDoc(doc(db, "notices", v), { title: n.title, body: n.body, pinned: !n.pinned }); toast(n.pinned ? "고정을 풀었어요" : "맨 위에 고정했어요"); } }
+    else if (act === "noticeEdit") { S.noticeEdit = v; S.noticeMenu = null; render(); }
     else if (act === "noticeCancel") { S.noticeEdit = null; render(); }
     else if (act === "noticeOpen") { S.noticeOpen = S.noticeOpen === v ? null : v; render(); }
-    else if (act === "noticeDel") { if (confirm("이 공지를 삭제할까요?")) { await deleteDoc(doc(db, "notices", v)); toast("삭제했어요"); } }
+    else if (act === "noticeDel") { S.noticeMenu = null; if (confirm("이 공지를 삭제할까요?")) { await deleteDoc(doc(db, "notices", v)); toast("삭제했어요"); } }
     else if (act === "rulesEdit") { S.rulesEdit = true; render(); }
     else if (act === "rulesCancel") { S.rulesEdit = false; render(); }
     else if (act === "neisSync") { render(); await syncNeis(false); render(); }
@@ -910,6 +925,8 @@ document.addEventListener("click", async (e) => {
     else if (act === "inqAnon") { const cur = S.inqAnon ?? !!S.profile.anonDefault; if (cur && !confirm("실명으로 문의할까요? 관리자에게 이름이 보여요.")) return; S.inqAnon = !cur; render(); }
     else if (act === "openNotes") { S.openRoom = null; watchRoom(null); render(); }
     else if (act === "roomAnon") await toggleRoomAnon(v);
+    else if (act === "msgMenu") { S.msgMenu = S.msgMenu === v ? null : v; render(); }
+    else if (act === "msgDel") { if (confirm("이 메시지를 삭제할까요? 상대 화면에서도 사라져요.")) await deleteMsg(v); }
     else if (act === "roomMenu") { S.roomMenu = !S.roomMenu; render(); }
     else if (act === "roomMenuClose") { S.roomMenu = false; render(); }
     else if (act === "roomGoRes") { const r = S.myLive.get(v) || S.dayRes.find(x => x.id === v); S.roomMenu = false; if (r) { S.date = ymd(new Date(r.startMs)); S.view = "day"; watchDay(); } render(); }
@@ -1006,6 +1023,7 @@ document.addEventListener("submit", async (e) => {
       const items = data.items.split("\n").map(x => x.trim()).filter(Boolean).slice(0, 20);
       await setDoc(doc(db, "settings", "rules"), { items }); S.rulesEdit = false; toast("주의사항을 저장했어요"); render();
     } else if (f.dataset.form === "neis") {
+      if (!S.profile.creator) return;
       await setDoc(doc(db, "settings", "school"), { neisKey: data.key.trim(), office: "", code: "" }, { merge: true });
       toast("저장했어요. 바로 불러올게요"); setTimeout(() => syncNeis(false), 500);
     } else if (f.dataset.form === "send") {
@@ -1449,6 +1467,18 @@ function watchRoom(id) {
     applyAcceptedExtends(); render();
     const box = document.querySelector(".chat-body"); if (box) box.scrollTop = box.scrollHeight;
   }, () => toast("대화를 열 수 없어요"));
+}
+// 메시지 삭제: 메시지를 지우고, 방의 마지막 메시지(미리보기·안 읽음 기준)를 그 전 메시지로 되돌림
+async function deleteMsg(msgId) {
+  const roomId = S.openRoom === "__admin" ? myAdminRoomId() : S.openRoom;
+  if (!roomId) return;
+  const rest = S.roomMsgs.filter(m => m.id !== msgId);
+  const last = rest[rest.length - 1];
+  const b = writeBatch(db);
+  b.delete(doc(db, "rooms", roomId, "msgs", msgId));
+  b.update(doc(db, "rooms", roomId), last ? { lastMs: last.ms, lastText: last.text.slice(0, 60), lastSide: last.side } : { lastMs: 0, lastText: "", lastSide: "" });
+  await b.commit();
+  S.msgMenu = null; toast("메시지를 삭제했어요");
 }
 async function toggleRoomAnon(roomId) {
   const room = S.rooms.get(roomId) || S.adminRooms.find(r => r.id === roomId);
