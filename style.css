@@ -298,7 +298,7 @@ button.chip{cursor:pointer}
 .mday .n{font-size:13px;font-weight:700}
 .mday.other .n{color:#9AA1AD}
 .mday.today{border-color:var(--accent)}
-.mday.sel{background:var(--accent-soft);border:2px solid var(--accent)}
+.mday.picked{background:var(--accent-soft);border:2px solid var(--accent)}
 .pill{display:block;font-size:10px;font-weight:700;padding:1px 5px;border-radius:5px;background:var(--accent);color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pill.p{background:var(--amber-soft);color:var(--amber-ink)}
 .pill.w{background:#fff;color:var(--wait);border:1px dashed var(--wait)}
@@ -331,3 +331,51 @@ button.chip{cursor:pointer}
 /* 드롭다운 화살표가 테두리에 붙지 않게 */
 select{appearance:none;-webkit-appearance:none;padding-right:40px !important;
   background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235E6573' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 14px center}
+
+/* 관리자 칸 배치: [밤샘 승인][선생님 승인][관리자 정보] / [휴일·단축일 (두 칸 너비)][관리자 정보] */
+.admin-page{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"ov tj info" "day day info"}
+.admin-page .a-ov{grid-area:ov}.admin-page .a-tj{grid-area:tj}.admin-page .a-day{grid-area:day}.admin-page .a-info{grid-area:info}
+.admin-page .a-day .scroll{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-content:start}
+@media (orientation: portrait), (max-width: 760px){ .admin-page .a-day .scroll{display:flex} }
+
+/* ---------- 메시지 목록: 프로필 모양 ---------- */
+.room{flex-direction:row;align-items:center;gap:10px}
+.room .av,.pcard .av{width:40px;height:40px;border-radius:20px;background:#F0F2F5;color:var(--muted);display:flex;align-items:center;justify-content:center;flex:none}
+.room.admin .av{background:var(--accent-soft);color:var(--accent)}
+.room .rt,.pcard .rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;text-align:left}
+.room .rt span,.pcard .rt span{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bub .auto{align-self:flex-start;font-size:10px;font-weight:700;color:var(--accent-ink);background:var(--accent-soft);padding:1px 6px;border-radius:6px}
+.picker{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.pcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+.pcard{position:relative;display:flex;align-items:center;gap:10px;border:1px solid var(--line2);background:#fff;border-radius:12px;padding:10px 12px}
+.pcard.on{border:2px solid var(--accent);background:#F7F9FF;padding:9px 11px}
+.pcard.on .av{background:var(--accent);color:#fff}
+.pcard .ck{width:22px;height:22px;border-radius:11px;background:var(--accent);color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+.badge.dot{min-width:8px;width:8px;height:8px;padding:0;top:10px;right:12px}
+@media (orientation: portrait), (max-width: 760px){ .badge.dot{right:calc(50% - 16px)} }
+
+/* ---------- 4단계: 안내 ---------- */
+.admin-chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+.achip{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:6px 12px;font-size:13px}
+.notice-page{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px;padding:0 24px 20px}
+.notice-page .card{max-width:none;min-height:0;overflow:hidden}
+.notice-page .scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.notice{border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.notice.pinned{border-color:#C7D5FB;background:#F7F9FF}
+.notice-h{display:flex;align-items:center;gap:6px;border:0;background:transparent;padding:0;text-align:left;font-size:15px}
+.notice p{margin:0;font-size:14px;line-height:1.6;color:#3A404B;white-space:pre-wrap}
+.notice p.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.notice-f{display:flex;align-items:center;gap:12px}
+.notice-f .hint{margin-right:auto;font-size:12px}
+.notice-f .linkbtn{padding:0;font-size:13px;color:var(--muted)}
+.notice-f .linkbtn.danger{color:#D92D20}
+.chip.new{color:#fff;background:var(--danger)}
+.chip.pin{color:var(--accent-ink);background:var(--accent-soft)}
+.notice-form{max-width:none;border-color:var(--accent)}
+.rules-list{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:10px;font-size:14px;line-height:1.6}
+@media (orientation: portrait), (max-width: 760px){
+  .head{flex-wrap:wrap}
+  .head .admin-chips{margin-left:0;width:100%;justify-content:center}
+  .notice-page{display:flex;flex-direction:column;overflow-y:auto;padding:0 8px 12px}
+  .notice-page .card{flex:none;overflow:visible}
+}

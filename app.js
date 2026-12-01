@@ -1,4 +1,4 @@
-// 3D 프린터 예약웹 — 1~3단계 (예약 + 관리자 + 대기·메시지)
+// 3D 프린터 예약웹 — 1~4단계 (예약 + 관리자 + 대기·메시지 + 안내·나이스 휴일)
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
@@ -67,6 +67,8 @@ function displayName(p) { return p.role === "teacher" ? `${p.name} 쌤` : `${p.s
 function isAdmin(p) { return !!(p && (p.creator || p.adminTeacher || p.studentAdmin)); }
 function isTeacherAdmin(p) { return !!(p && (p.creator || p.adminTeacher)); }   // 승인·기장 지정·권한 넘기기 가능
 function isVip(p) { return !!(p && (p.creator || p.role === "teacher")); }       // 기장이 밀어낼 수 없는 사람
+// 학년도: 3월~다음 해 2월 (2027년 1월이면 2026학년도)
+function schoolYear(d = new Date()) { return d.getMonth() >= 2 ? d.getFullYear() : d.getFullYear() - 1; }
 function splitNo(no) { const s = String(no || ""); return s.length === 4 ? `${s[0]}학년 ${s[1]}반 ${Number(s.slice(2))}번` : s; }
 function daysSpanned(startMs, endMs) {
   const out = []; let d = parseYmd(ymd(new Date(startMs)));
@@ -129,6 +131,10 @@ function startListeners() {
     S.daySet = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); render();
   });
   S.unsub.adminInfo = onSnapshot(doc(db, "settings", "admins"), s => { S.adminInfo = s.exists() ? s.data() : {}; render(); });
+  S.unsub.notices = onSnapshot(query(collection(db, "notices"), orderBy("createdMs", "desc"), limit(50)), s => {
+    S.notices = s.docs.map(d => ({ id: d.id, ...d.data() })); render();
+  });
+  S.unsub.rules = onSnapshot(doc(db, "settings", "rules"), s => { S.rules = s.exists() ? s.data().items || [] : []; render(); });
   S.unsub.myWaits = onSnapshot(collection(db, "users", S.user.uid, "myWaits"), s => {
     S.myWaits = new Map(s.docs.map(d => [d.id, d.data()])); watchMine(); render();
   });
@@ -193,6 +199,15 @@ function startAdminListeners() {
   if (myKey) S.adminUnsub.rooms = onSnapshot(query(collection(db, "rooms"), where("kind", "==", "admin"), where("to", "array-contains", myKey)), s => {
     S.adminRooms = s.docs.map(d => ({ id: d.id, ...d.data() })); render();
   });
+  S.adminUnsub.users = onSnapshot(collection(db, "users"), s => {
+    S.allUsers = s.docs.map(d => ({ uid: d.id, ...d.data() })); cleanupGraduates(S.allUsers); render();
+  }, () => {});
+  S.adminUnsub.school = onSnapshot(doc(db, "settings", "school"), s => {
+    S.school = s.exists() ? s.data() : {};
+    // 관리자가 들어오면 일주일에 한 번 나이스 휴일 자동 불러오기
+    if (S.school.neisKey && Date.now() - (S.school.syncedMs || 0) > 7 * 86400000 && !S.neisRunning) syncNeis(true);
+    render();
+  }, () => {});
   S.adminUnsub.sa = onSnapshot(query(collection(db, "users"), where("studentAdmin", "==", true)), s => {
     S.admin.studentAdmins = s.docs.map(d => ({ uid: d.id, ...d.data() })); render();
   });
@@ -243,12 +258,14 @@ function loginView() {
   </div></div>`;
 }
 
-const RULES = [
+const DEFAULT_RULES = [
   "출력이 끝나면 바로 회수해요.",
   "못 가면 다음 예약자에게 부탁 메시지를 보내요.",
   "일과 종료 4시간 뒤(월·화·수·금 20:20, 목 19:20)를 넘기면 선생님 승인이 필요해요.",
   "못 쓰게 되면 바로 취소해요."
 ];
+// 주의사항: 관리자가 안내 화면에서 고친 내용(settings/rules)이 있으면 그걸 씀
+function rulesList() { return S.rules?.length ? S.rules : DEFAULT_RULES; }
 function signupView() {
   const st = S.signupRole === "student";
   return `<div class="center"><form class="card" data-form="signup">
@@ -263,7 +280,7 @@ function signupView() {
     <label class="field">이름${st ? "" : " (본명)"}
       <input name="name" required maxlength="20" placeholder="${st ? "김소율" : "홍길동"}"></label>
     ${st ? "" : `<p>선생님 계정은 관리자 선생님이 승인하면 사용할 수 있어요.</p>`}
-    <div class="rules"><strong>주의사항</strong><ol>${RULES.map(r => `<li>${esc(r)}</li>`).join("")}</ol></div>
+    <div class="rules"><strong>주의사항</strong><ol>${rulesList().map(r => `<li>${esc(r)}</li>`).join("")}</ol></div>
     <label class="check"><input type="checkbox" name="agree" required> 확인했어요</label>
     <button class="btn primary block" type="submit">시작하기</button>
   </form></div>`;
@@ -281,7 +298,7 @@ function navView() {
   if (isAdmin(S.profile)) items.push(["admin", "관리자", I.admin]);
   const cur = S.view === "day" ? "cal" : S.view;
   return `<nav class="nav" aria-label="메뉴"><div class="logo">${I.logo}</div>
-    ${items.map(([k, l, ic]) => { const n = k === "admin" ? adminCount() : k === "msg" ? unreadCount() : 0; return `<button data-act="go" data-v="${k}" aria-label="${l}${n ? `, 새 소식 ${n}개` : ""}" ${cur === k ? 'aria-current="page"' : ""}>${ic}<span class="lbl">${l}</span>${n ? `<span class="badge">${n}</span>` : ""}</button>`; }).join("")}
+    ${items.map(([k, l, ic]) => { const n = k === "admin" ? adminCount() : k === "msg" ? unreadCount() : 0; const dot = k === "notice" && newNotice(); return `<button data-act="go" data-v="${k}" aria-label="${l}${n ? `, 새 소식 ${n}개` : dot ? ", 새 공지" : ""}" ${cur === k ? 'aria-current="page"' : ""}>${ic}<span class="lbl">${l}</span>${n ? `<span class="badge">${n}</span>` : dot ? `<span class="badge dot"></span>` : ""}</button>`; }).join("")}
     <button class="me" data-act="go" data-v="me" aria-label="내 정보" ${cur === "me" ? 'aria-current="page"' : ""}>${I.me}<span class="lbl">내 정보</span></button>
   </nav>`;
 }
@@ -290,6 +307,7 @@ function pageView() {
   if (S.view === "day") return dayView();
   if (S.view === "me") return meView();
   if (S.view === "msg") return notesView();
+  if (S.view === "notice") return noticeView();
   if (S.view === "admin" && isAdmin(S.profile)) return adminView();
   const names = { msg: "메시지", notice: "안내", admin: "관리자" };
   return `<div class="head"><h1>${names[S.view]}</h1></div><p class="empty">다음 단계에서 만들어요.</p>`;
@@ -477,7 +495,7 @@ function panelView() {
       <p class="hint" style="margin:6px 0 0">시간표에 <strong>${S.anon ? "익명" : esc(displayName(S.profile))}</strong>(으)로 보여요. 익명이어도 제작자는 실명을 확인할 수 있어요.</p>
     </div>
     <div class="status ${chk.kind}">${esc(chk.msg)}</div>
-    <div class="caution"><strong style="color:var(--ink)">주의사항</strong><ul>${RULES.slice(0, 3).map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
+    <div class="caution"><div class="between"><strong style="color:var(--ink)">주의사항</strong><button class="linkbtn" style="padding:0;font-size:12px;color:var(--accent)" data-act="go" data-v="notice">전체 보기</button></div><ul>${rulesList().slice(0, 3).map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
     ${chk.clash && !S.extendOnly && !S.editingId ? `<button class="btn block grow" data-act="wait">이 시간에 대기 걸기</button>` : ""}
     ${chk.clash && S.extendOnly ? `<button class="btn block grow" data-act="extendReq">뒤 예약자에게 연장 요청하기</button>` : ""}
     <button class="btn primary block ${chk.clash ? "" : "grow"}" data-act="reserve" ${chk.ok && !S.busy ? "" : "disabled"}>${S.busy ? "저장 중…" : sel ? S.extendOnly ? `${sel.end > 1440 ? "다음 날 " : ""}${hm(sel.end)}까지 연장` : `${hm(sel.start)} – ${sel.end > 1440 ? "다음 날 " : ""}${hm(sel.end)} ${S.editingId ? "으로 수정" : "예약하기"}` : "예약하기"}</button>
@@ -489,27 +507,56 @@ function firstOnPrinter() { return S.printers.p1 ? 1 : S.printers.p2 ? 2 : 1; }
 function notesView() {
   const rooms = allRooms();
   const lr = lastRead();
-  const open = S.openRoom ? (S.rooms.get(S.openRoom) || S.adminRooms.find(r => r.id === S.openRoom)) : null;
+  const isAdminView = S.openRoom === "__admin";
+  const open = !isAdminView && S.openRoom ? (S.rooms.get(S.openRoom) || S.adminRooms.find(r => r.id === S.openRoom)) : null;
   const tm = ms => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${hm(d.getHours() * 60 + d.getMinutes())}`; };
+  const adminId = myAdminRoomId(), adminRoom = adminId && S.rooms.get(adminId);
+  const lastNote = S.notes.filter(n => !n.roomId)[0];
+  const adminPreview = [lastNote && { ms: lastNote.createdMs, t: lastNote.text }, adminRoom?.lastMs && { ms: adminRoom.lastMs, t: adminRoom.lastText }].filter(Boolean).sort((x, y) => y.ms - x.ms)[0];
   const list = `<aside class="rooms">
-    <button class="btn primary" data-act="inquiry" style="margin:0 0 8px">관리자에게 문의</button>
-    <button class="room${!S.openRoom ? " on" : ""}" data-act="openNotes"><strong>알림</strong><span>${esc(S.notes.filter(n => !n.roomId)[0]?.text || "예약·대기 알림이 여기 와요")}</span>
-      ${S.notes.some(n => !n.roomId && (n.createdMs || 0) > (lr.__notes || 0)) ? `<i class="ud"></i>` : ""}</button>
-    ${rooms.map(r => `<button class="room${S.openRoom === r.id ? " on" : ""}" data-act="openRoom" data-v="${r.id}"><strong>${esc(roomTitle(r))}</strong><span>${esc(r.lastText || "아직 메시지가 없어요")}</span>
+    <button class="room admin${isAdminView ? " on" : ""}" data-act="openRoom" data-v="__admin"><span class="av">${I.admin}</span><span class="rt"><strong>관리자</strong><span>${esc(adminPreview?.t || "자동 알림과 관리자 문의가 여기 와요")}</span></span>
+      ${adminUnread() ? `<i class="ud"></i>` : ""}</button>
+    ${rooms.map(r => `<button class="room${S.openRoom === r.id ? " on" : ""}" data-act="openRoom" data-v="${r.id}"><span class="av">${I.me}</span><span class="rt"><strong>${esc(roomTitle(r))}</strong><span>${esc(r.lastText || "아직 메시지가 없어요")}</span></span>
       ${r.lastMs && r.lastSide !== mySide(r) && r.lastMs > (lr[r.id] || 0) ? `<i class="ud"></i>` : ""}</button>`).join("")}
   </aside>`;
-  let main;
-  if (S.inquiry) {
+
+  const bubble = (m, mine, extra = "") => `<div class="bub ${mine ? "me" : ""}${m.type && m.type !== "text" && m.type !== "answer" ? " special" : ""}">
+      ${!mine ? `<span class="who">${esc(m.display)}</span>` : ""}${extra}
+      <span class="txt">${esc(m.text)}</span>${m.btns || ""}<span class="tm">${tm(m.ms)}</span></div>`;
+
+  let main = "";
+  if (isAdminView) {
+    // 자동 알림 + 내 관리자 문의방 메시지를 시간순으로 합침
+    const items = [
+      ...S.notes.filter(n => !n.roomId).map(n => {
+        const w = S.waitLive.get(n.resId);
+        const offer = w && w.status === "offered" && w.offerExpiresMs > Date.now() && !w.ownerRes;
+        return { ms: n.createdMs || 0, html: bubble({ display: "관리자", text: n.text, ms: n.createdMs || 0, btns: offer ? `<div class="qa"><button class="btn primary" data-act="acceptOffer" data-v="${w.id}">확정하기</button></div>` : "" }, false, `<span class="auto">자동 알림</span>`) };
+      }),
+      ...(adminId ? S.roomMsgs.map(m => ({ ms: m.ms, html: bubble(m, m.side === "a") })) : [])
+    ].sort((x, y) => x.ms - y.ms);
+    const to = S.inqTo || (S.inqTo = adminRoom?.to || ["teacher"]);
+    const anon = adminId ? myRoomAnon(adminRoom || { id: adminId, kind: "admin" }) : (S.inqAnon ?? !!S.profile.anonDefault);
     const ai = S.adminInfo;
-    main = `<form class="chat" data-form="inquiry"><div class="chat-head"><button type="button" class="iconbtn back" data-act="openNotes" aria-label="뒤로">${I.left}</button><strong class="grow">관리자에게 문의</strong></div>
-      <div class="chat-body" style="gap:14px">
-        <label class="check"><input type="checkbox" name="teacher" checked> 선생님 관리자 · ${esc(ai.teacherName ? ai.teacherName + " 쌤" : "선생님")} (${esc(ai.teacherPlace || "위치 미입력")})</label>
-        <label class="check"><input type="checkbox" name="sa"> 학생 관리자 · ${esc(ai.saName || "기장")}${ai.saNo ? ` (${splitNo(ai.saNo)})` : ""}</label>
-        <p class="hint" style="margin:0">둘 다 고르면 셋이 함께 보는 방이 돼요.</p>
-        <label class="check"><input type="checkbox" name="anon" ${S.profile.anonDefault ? "checked" : ""}> 익명으로 문의 (제작자는 실명을 볼 수 있어요)</label>
-        <label class="field">내용<textarea name="text" required maxlength="500" rows="5" class="ta"></textarea></label>
-        <button class="btn primary" type="submit">보내기</button>
-      </div></form>`;
+    const card = (key, name, sub) => `<button type="button" class="pcard${to.includes(key) ? " on" : ""}" data-act="pickTo" data-v="${key}" aria-pressed="${to.includes(key)}">
+        <span class="av">${I.me}</span><span class="rt"><strong>${esc(name)}</strong><span>${esc(sub)}</span></span>${to.includes(key) ? `<span class="ck">✓</span>` : ""}</button>`;
+    const picker = (!adminId || S.pickTo) ? `<div class="picker">
+        <span class="hint">받는 사람 (둘 다 고르면 셋이 함께 보는 방이 돼요)</span>
+        <div class="pcards">${card("teacher", ai.teacherName ? ai.teacherName + " 쌤" : "선생님 관리자", ai.teacherPlace || "위치 미입력")}${card("sa", ai.saName || "기장", ai.saNo ? splitNo(ai.saNo) : "학생 관리자")}</div>
+        ${adminId ? `<button class="btn" data-act="saveTo">받는 사람 저장</button>` : ""}</div>` : "";
+    main = `<section class="chat"><div class="chat-head">
+        <button class="iconbtn back" data-act="openNotes" aria-label="뒤로">${I.left}</button>
+        <div class="grow"><strong>관리자</strong><br><span class="hint">${adminRoom ? esc(adminRoom.bTitle.replace("관리자 문의 · ", "")) : "자동 알림 · 관리자 문의"}</span></div>
+        <div class="anon-tg"><button class="switch" role="switch" aria-checked="${anon}" aria-label="익명으로 문의" data-act="${adminId ? "roomAnon" : "inqAnon"}" data-v="${adminId || ""}"></button><span>익명</span></div>
+        <button class="iconbtn" data-act="roomMenu" aria-label="대화 메뉴">${I.dots}</button>
+      </div>
+      ${anon ? `<div class="anon-bar">관리자에게 '익명'으로 보여요 · 제작자는 실명을 볼 수 있어요</div>` : ""}
+      ${S.roomMenu ? `<div class="menu" style="top:56px;right:12px">${adminId ? `<button data-act="pickToggle">받는 사람 바꾸기</button>` : ""}<button data-act="roomMenuClose">닫기</button></div>` : ""}
+      ${picker}
+      <div class="chat-body">${items.map(x => x.html).join("") || `<p class="empty">예약이 승인·취소·중지되거나 대기 차례가 오면 여기에 자동 알림이 와요.<br>궁금한 게 있으면 아래에 적어서 관리자에게 문의하세요.</p>`}</div>
+      <form class="chat-input" data-form="send"><label class="grow"><span class="sr">관리자에게 문의</span><input name="text" autocomplete="off" maxlength="500" placeholder="관리자에게 문의하기" required></label>
+        <button class="btn primary" type="submit">보내기</button></form>
+    </section>`;
   } else if (open) {
     const side = mySide(open), anon = myRoomAnon(open);
     const answered = id => S.roomMsgs.find(x => x.type === "answer" && x.data?.ref === id);
@@ -518,10 +565,8 @@ function notesView() {
       const ans = (m.type === "favor" || m.type === "extend") ? answered(m.id) : null;
       const btns = !mine && !ans && (m.type === "favor" || m.type === "extend")
         ? `<div class="qa"><button class="btn primary" data-act="answer" data-v="${m.id}" data-a="yes">${m.type === "extend" ? "수락" : "해줄게요"}</button><button class="btn" data-act="answer" data-v="${m.id}" data-a="no">${m.type === "extend" ? "거절" : "어려워요"}</button></div>` : "";
-      return `<div class="bub ${mine ? "me" : ""}${m.type !== "text" && m.type !== "answer" ? " special" : ""}">
-        ${!mine ? `<span class="who">${esc(m.display)}</span>` : ""}
-        ${m.type === "favor" ? `<span class="tagline">출력물 회수 부탁</span>` : m.type === "extend" ? `<span class="tagline">연장 요청</span>` : ""}
-        <span class="txt">${esc(m.text)}</span>${btns}<span class="tm">${tm(m.ms)}</span></div>`;
+      const tag = m.type === "favor" ? `<span class="tagline">출력물 회수 부탁</span>` : m.type === "extend" ? `<span class="tagline">연장 요청</span>` : "";
+      return bubble({ ...m, btns }, mine, tag);
     }).join("");
     main = `<section class="chat"><div class="chat-head">
         <button class="iconbtn back" data-act="openNotes" aria-label="뒤로">${I.left}</button>
@@ -533,22 +578,12 @@ function notesView() {
       ${S.roomMenu ? `<div class="menu" style="top:56px;right:12px">${open.kind === "res" ? `<button data-act="roomGoRes" data-v="${open.refId}">예약 보러 가기</button>` : ""}<button data-act="roomMenuClose">닫기</button></div>` : ""}
       <div class="chat-body">${msgs || `<p class="empty">첫 메시지를 보내보세요.</p>`}</div>
       <form class="chat-input" data-form="send"><label class="grow"><span class="sr">메시지 입력</span><input name="text" autocomplete="off" maxlength="500" placeholder="메시지 보내기" required></label>
-        <button class="btn primary" type="submit" aria-label="보내기">보내기</button></form>
+        <button class="btn primary" type="submit">보내기</button></form>
     </section>`;
   } else {
-    const items = S.notes.filter(n => !n.roomId).map(n => {
-      const r = S.myLive.get(n.resId) || S.myRes.get(n.resId) || S.waitLive.get(n.resId);
-      const w = S.waitLive.get(n.resId);
-      const offer = w && w.status === "offered" && w.offerExpiresMs > Date.now() && !w.ownerRes;
-      return `<div class="it"><span class="grow">${esc(n.text)}
-        ${r ? `<br><span class="hint">프린터${r.printer} · ${dateLabel(ymd(new Date(r.startMs)))} ${fmtRange(r)}${w ? " (대기)" : ""}</span>` : ""}</span>
-        ${offer ? `<button class="btn primary" data-act="acceptOffer" data-v="${w.id}">확정하기</button>` : ""}
-        <span class="hint" style="flex:none">${n.createdMs ? tm(n.createdMs) : ""}</span></div>`;
-    }).join("");
-    main = `<section class="chat"><div class="chat-head"><strong class="grow">알림</strong></div>
-      <div class="chat-body"><div class="list">${items || `<p class="empty">아직 받은 알림이 없어요.</p>`}</div></div></section>`;
+    main = `<section class="chat"><p class="empty" style="margin:auto">왼쪽에서 대화를 골라주세요.</p></section>`;
   }
-  return `<div class="head"><h1>메시지</h1></div><div class="msg-page${S.openRoom || S.inquiry ? " in-room" : ""}">${list}${main}</div>`;
+  return `<div class="head"><h1>메시지</h1></div><div class="msg-page${S.openRoom ? " in-room" : ""}">${list}${main}</div>`;
 }
 
 /* ---------- 관리자 ---------- */
@@ -565,21 +600,23 @@ function adminView() {
       ${T ? `<button class="btn" data-act="teacherReject" data-v="${t.uid}">거절</button><button class="btn primary" data-act="teacherApprove" data-v="${t.uid}">승인</button>` : ""}</div>`).join("");
   const today = ymd(new Date());
   const days = Object.entries(S.daySet).filter(([d]) => d >= today).sort().map(([d, v]) => `<div class="it"><span class="grow"><strong>${dateLabel(d)}</strong>
-      ${v.type === "holiday" ? `<span class="tag">휴일</span>` : `<span class="tag short">단축 · 일과 종료 ${hm(v.endMin)}</span>`} ${esc(v.note || "")}</span>
+      ${v.type === "holiday" ? `<span class="tag">휴일${v.neis ? " · 나이스" : ""}</span>` : `<span class="tag short">단축 · 일과 종료 ${hm(v.endMin)}</span>`} ${esc(v.note || "")}</span>
       <button class="btn" data-act="dayDel" data-v="${d}">삭제</button></div>`).join("");
   const adminT = S.admin.teachers.filter(t => t.adminTeacher);
   const others = S.admin.teachers.filter(t => t.approved && !t.adminTeacher);
   const sa = S.admin.studentAdmins;
   const badge = n => n ? `<span class="badge static">${n}</span>` : "";
-  return `<div class="head"><h1>관리자</h1><span class="chip" style="background:var(--accent-soft);color:var(--accent-ink)">${p.creator ? "제작자" : p.adminTeacher ? "선생님 관리자" : "학생 관리자"}로 보는 중</span></div>
+  if (S.accounts) return accountsView();
+  return `<div class="head"><h1>관리자</h1><span class="chip" style="background:var(--accent-soft);color:var(--accent-ink)">${p.creator ? "제작자" : p.adminTeacher ? "선생님 관리자" : "학생 관리자"}로 보는 중</span>
+    <button class="btn" style="margin-left:auto;height:40px" data-act="accounts">계정 관리</button></div>
   <div class="admin-page">
-    <section class="card"><h1>밤샘 승인 대기 ${badge(S.admin.pending.length)}</h1>
+    <section class="card a-ov"><h1>밤샘 승인 대기 ${badge(S.admin.pending.length)}</h1>
       <div class="scroll list">${pend || `<p class="empty">승인할 예약이 없어요.</p>`}</div></section>
 
-    <section class="card"><h1>선생님 가입 승인 ${badge(S.admin.teachers.filter(t => !t.approved && !t.rejected).length)}</h1>
+    <section class="card a-tj"><h1>선생님 가입 승인 ${badge(S.admin.teachers.filter(t => !t.approved && !t.rejected).length)}</h1>
       <div class="scroll list">${T ? "" : `<p class="hint" style="margin:0">승인은 선생님 관리자만 할 수 있어요.</p>`}${waitT || `<p class="empty">신청이 없어요.</p>`}</div></section>
 
-    <section class="card"><h1>휴일 · 단축일</h1>
+    <section class="card a-day"><h1>휴일 · 단축일</h1>
       <div class="scroll">
       <form class="list" data-form="day">
         <label class="field">날짜<input type="date" name="date" required min="${today}"></label>
@@ -589,9 +626,14 @@ function adminView() {
         <button class="btn primary" type="submit">추가</button>
         <p class="hint" style="margin:0">휴일로 지정하면 그날 시작하는 예약은 취소되고, 단축일로 바뀌어 밤샘이 된 예약은 승인 대기로 바뀌어요. 주말은 자동으로 막혀요.</p>
       </form>
-      <div class="list">${days}</div></div></section>
+      <div class="list">
+        <form class="iform" data-form="neis"><label for="f-neis">나이스 인증키 (휴일 자동 불러오기)</label>
+          <div class="irow"><input id="f-neis" name="key" value="${esc(S.school?.neisKey || "")}" placeholder="open.neis.go.kr에서 무료 발급" autocomplete="off"><button class="btn" type="submit">저장</button></div>
+          <span class="hint">${S.school?.syncedMs ? `마지막으로 불러온 날: ${dateLabel(ymd(new Date(S.school.syncedMs)))} · 일주일마다 자동으로 다시 불러와요` : "키를 넣으면 앞으로 4개월 휴업일·공휴일을 자동으로 휴일로 지정해요"}</span></form>
+        ${S.school?.neisKey ? `<button class="btn" data-act="neisSync" ${S.neisRunning ? "disabled" : ""}>${S.neisRunning ? "불러오는 중…" : "지금 나이스에서 불러오기"}</button>` : ""}
+        ${days}</div></div></section>
 
-    <section class="card"><h1>관리자 정보</h1>
+    <section class="card a-info"><h1>관리자 정보</h1>
       <div class="scroll">
       <p class="hint" style="margin:0">안내 화면에서 모든 사용자에게 보여요.</p>
       <div class="it"><span class="grow"><span class="hint">선생님 관리자</span><br><strong>${adminT.map(t => esc(t.name) + " 쌤").join(", ") || "아직 없음"}</strong><br>${esc(S.adminInfo.teacherPlace || "위치 미입력")}</span></div>
@@ -603,6 +645,119 @@ function adminView() {
       </div>
     </section>
   </div>`;
+}
+
+/* ---------- 4단계: 계정 관리 (학생 목록 / 선생님 목록) ---------- */
+function accountsView() {
+  const T = isTeacherAdmin(S.profile), tab = S.accTab || "student";
+  const users = (S.allUsers || []).filter(u => u.role === tab);
+  const sorted = tab === "student" ? users.sort((a, b) => String(a.studentNo).localeCompare(String(b.studentNo))) : users.sort((a, b) => a.name.localeCompare(b.name));
+  const sy = schoolYear();
+  const rows = sorted.map(u => {
+    const tags = [u.creator && "제작자", u.adminTeacher && "선생님 관리자", u.studentAdmin && "기장", u.role === "teacher" && !u.approved && !u.adminTeacher && (u.rejected ? "거절됨" : "승인 대기")].filter(Boolean);
+    const grad = u.role === "student" && !u.creator && String(u.studentNo)[0] === "3" ? (u.noYear ? `${u.noYear + 1}년 3월 1일에 자동 삭제` : "학번 수정 시점 기록 없음") : "";
+    const canDel = T && !u.creator && u.uid !== S.user.uid;
+    return `<div class="it"><span class="grow"><strong>${esc(u.role === "teacher" ? u.name + " 쌤" : u.name)}</strong>${tags.map(t => ` <span class="chip" style="background:#F0F2F5;color:var(--muted)">${t}</span>`).join("")}
+      <br><span class="hint">${u.role === "student" ? splitNo(u.studentNo) : ""}${grad ? ` · ${grad}` : ""}</span></span>
+      ${canDel ? `<button class="linkbtn danger" data-act="delUser" data-v="${u.uid}">삭제</button>` : ""}</div>`;
+  }).join("");
+  return `<div class="head"><button class="iconbtn" data-act="accountsClose" aria-label="관리자로 돌아가기">${I.left}</button><h1>계정 관리</h1></div>
+    <div class="me-page"><section class="card" style="max-width:860px;margin:0 auto;width:100%">
+      <div class="seg" role="tablist"><button role="tab" data-act="accTab" data-v="student" aria-pressed="${tab === "student"}">학생 ${(S.allUsers || []).filter(u => u.role === "student").length}</button>
+        <button role="tab" data-act="accTab" data-v="teacher" aria-pressed="${tab === "teacher"}">선생님 ${(S.allUsers || []).filter(u => u.role === "teacher").length}</button></div>
+      <p class="hint" style="margin:0">${T ? "삭제하면 그 사람은 다시 로그인할 때 가입부터 새로 해요. 제작자 계정은 지울 수 없어요." : "학생 관리자는 목록만 볼 수 있어요."}
+        3학년은 졸업 뒤 ${sy + 1}년 3월부터 자동으로 지워져요(제작자 제외).</p>
+      <div class="list">${rows || `<p class="empty">계정이 없어요.</p>`}</div>
+    </section></div>`;
+}
+// 졸업생 자동 정리: 3학년 학번을 이전 학년도에 마지막으로 정한 학생 → 3월이 지나면 삭제 (선생님 관리자·제작자 화면에서 실행)
+async function cleanupGraduates(list) {
+  if (!isTeacherAdmin(S.profile) || S.cleaned) return; S.cleaned = true;
+  const sy = schoolYear();
+  const olds = list.filter(u => u.role === "student" && !u.creator && String(u.studentNo)[0] === "3" && u.noYear && u.noYear < sy);
+  for (const u of olds) { try { await deleteDoc(doc(db, "users", u.uid)); } catch (e) { console.warn(e); } }
+  if (olds.length) toast(`졸업한 학생 계정 ${olds.length}개를 정리했어요`);
+}
+
+/* ---------- 4단계: 안내 (공지사항 + 주의사항 + 관리자 정보) ---------- */
+function newNotice() {
+  const latest = (S.notices || [])[0]?.createdMs || 0;
+  try { return latest > Number(localStorage.getItem("noticeSeen") || 0); } catch { return false; }
+}
+function noticeView() {
+  try { const latest = (S.notices || [])[0]?.createdMs || 0; if (latest) localStorage.setItem("noticeSeen", String(latest)); } catch { }
+  const A = isAdmin(S.profile), ai = S.adminInfo;
+  const list = [...(S.notices || [])].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.createdMs - a.createdMs);
+  const fresh = ms => Date.now() - ms < 3 * 86400000;
+  const editing = S.noticeEdit; // null | "new" | id
+  const cur = editing && editing !== "new" ? list.find(n => n.id === editing) : null;
+  const form = editing ? `<form class="card notice-form" data-form="notice">
+      <label class="field">제목<input name="title" required maxlength="60" value="${esc(cur?.title || "")}"></label>
+      <label class="field">내용<textarea name="body" class="ta" rows="5" maxlength="2000" required>${esc(cur?.body || "")}</textarea></label>
+      <label class="check"><input type="checkbox" name="pinned" ${cur?.pinned ? "checked" : ""}> 맨 위에 고정</label>
+      <div class="irow"><button class="btn" type="button" data-act="noticeCancel">취소</button><button class="btn primary" type="submit">${cur ? "수정 저장" : "올리기"}</button></div>
+    </form>` : "";
+  const items = list.map(n => {
+    const d = new Date(n.createdMs), open = S.noticeOpen === n.id;
+    return `<article class="notice${n.pinned ? " pinned" : ""}">
+      <button class="notice-h" data-act="noticeOpen" data-v="${n.id}" aria-expanded="${open}">
+        ${fresh(n.createdMs) ? `<span class="chip new">NEW</span>` : ""}${n.pinned ? `<span class="chip pin">고정</span>` : ""}<strong>${esc(n.title)}</strong></button>
+      <p class="${open ? "" : "clamp"}">${esc(n.body)}</p>
+      <div class="notice-f"><span class="hint">${esc(n.author || "관리자")} · ${d.getMonth() + 1}월 ${d.getDate()}일</span>
+        ${A ? `<button class="linkbtn" data-act="noticeEdit" data-v="${n.id}">수정</button><button class="linkbtn danger" data-act="noticeDel" data-v="${n.id}">삭제</button>` : ""}</div>
+    </article>`;
+  }).join("");
+  const rules = rulesList();
+  const rulesBox = S.rulesEdit
+    ? `<form data-form="rules" class="list"><label class="field">한 줄에 하나씩<textarea name="items" class="ta" rows="8" maxlength="2000">${esc(rules.join("\n"))}</textarea></label>
+        <div class="irow"><button class="btn" type="button" data-act="rulesCancel">취소</button><button class="btn primary" type="submit">저장</button></div></form>`
+    : `<ol class="rules-list">${rules.map(r => `<li>${esc(r)}</li>`).join("")}</ol>`;
+  return `<div class="head"><h1>안내</h1>
+      <div class="admin-chips">
+        <span class="achip"><span class="chip" style="background:var(--accent-soft);color:var(--accent-ink)">관리자</span><strong>${esc(ai.teacherName ? ai.teacherName + " 쌤" : "선생님 관리자")}</strong><span class="hint">${esc(ai.teacherPlace || "")}</span></span>
+        <span class="achip"><span class="chip" style="background:#F0F2F5;color:var(--muted)">기장</span><strong>${esc(ai.saName || "미지정")}</strong><span class="hint">${ai.saNo ? splitNo(ai.saNo) : ""}</span></span>
+      </div></div>
+    <div class="notice-page">
+      <section class="card"><div class="between"><h1 style="font-size:18px">공지사항</h1>${A && !editing ? `<button class="btn" data-act="noticeNew">+ 새 공지</button>` : ""}</div>
+        <div class="scroll">${form}${items || `<p class="empty">공지가 없어요.</p>`}</div></section>
+      <section class="card"><div class="between"><h1 style="font-size:18px">주의사항</h1>${A && !S.rulesEdit ? `<button class="btn" data-act="rulesEdit">수정</button>` : ""}</div>
+        <div class="scroll">${rulesBox}<p class="hint" style="margin:0">예약창에는 위의 1~3번이 짧게 보여요.</p></div></section>
+    </div>`;
+}
+
+/* ---------- 4단계: 나이스 학사일정에서 휴일 불러오기 ---------- */
+const SCHOOL_NAME = "안양여자고등학교";
+async function syncNeis(silent) {
+  if (S.neisRunning) return; S.neisRunning = true;
+  try {
+    const sc = S.school || {};
+    if (!sc.neisKey) throw new Error("나이스 인증키를 먼저 넣어주세요");
+    let office = sc.office, code = sc.code;
+    if (!office || !code) {
+      const r = await fetch(`https://open.neis.go.kr/hub/schoolInfo?KEY=${encodeURIComponent(sc.neisKey)}&Type=json&SCHUL_NM=${encodeURIComponent(SCHOOL_NAME)}`);
+      const j = await r.json();
+      const row = j.schoolInfo?.[1]?.row?.find(x => x.SCHUL_NM === SCHOOL_NAME) || j.schoolInfo?.[1]?.row?.[0];
+      if (!row) throw new Error("나이스에서 학교를 찾지 못했어요 (인증키를 확인해 주세요)");
+      office = row.ATPT_OFCDC_SC_CODE; code = row.SD_SCHUL_CODE;
+    }
+    const from = ymd(new Date()).replaceAll("-", ""), to = ymd(addDays(new Date(), 120)).replaceAll("-", "");
+    const r2 = await fetch(`https://open.neis.go.kr/hub/SchoolSchedule?KEY=${encodeURIComponent(sc.neisKey)}&Type=json&pSize=500&ATPT_OFCDC_SC_CODE=${office}&SD_SCHUL_CODE=${code}&AA_FROM_YMD=${from}&AA_TO_YMD=${to}`);
+    const j2 = await r2.json();
+    const rows = j2.SchoolSchedule?.[1]?.row || [];
+    let added = 0;
+    for (const x of rows) {
+      const kind = x.SBTR_DD_SC_NM || "";
+      if (!(kind.includes("휴업") || kind.includes("공휴"))) continue;
+      const ds = `${x.AA_YMD.slice(0, 4)}-${x.AA_YMD.slice(4, 6)}-${x.AA_YMD.slice(6, 8)}`;
+      if (isWeekend(ds) || S.daySet[ds]) continue;   // 주말이거나 관리자가 이미 정한 날은 건드리지 않음
+      await saveDaySetting(ds, "holiday", null, (x.EVENT_NM || "휴업일").slice(0, 20), true);
+      added++;
+    }
+    await setDoc(doc(db, "settings", "school"), { office, code, syncedMs: Date.now() }, { merge: true });
+    if (!silent || added) toast(`나이스에서 휴일 ${added}일을 불러왔어요`);
+  } catch (err) {
+    if (!silent) toast(err.message.includes("fetch") ? "나이스에 연결하지 못했어요. 잠시 뒤 다시 해보세요." : err.message);
+  } finally { S.neisRunning = false; }
 }
 
 /* ---------- 내 정보: 헤더(프로필) + 내 예약 달력, 나머지는 ⚙ 설정 ---------- */
@@ -628,7 +783,7 @@ function meView() {
   let cells = "";
   for (let i = 0; i < cellCount; i++) {
     const d = addDays(start, i), ds = ymd(d), list = byDay[ds] || [];
-    const cls = ["mday", d.getMonth() !== m.getMonth() ? "other" : "", ds === today ? "today" : "", ds === sel ? "sel" : ""].join(" ");
+    const cls = ["mday", d.getMonth() !== m.getMonth() ? "other" : "", ds === today ? "today" : "", ds === sel ? "picked" : ""].join(" ");
     cells += `<button class="${cls}" data-act="meDay" data-v="${ds}" aria-label="${dateLabel(ds)}, 내 예약 ${list.length}건"><span class="n">${d.getDate()}</span>${list.slice(0, 2).map(pill).join("")}${list.length > 2 ? `<span class="more">+${list.length - 2}</span>` : ""}</button>`;
   }
   const dayList = (byDay[sel] || []).map(it => {
@@ -691,7 +846,7 @@ document.addEventListener("click", async (e) => {
     if (act === "login") await signInWithPopup(auth, new GoogleAuthProvider());
     else if (act === "logout") await signOut(auth);
     else if (act === "role") { S.signupRole = v; render(); }
-    else if (act === "go") { S.view = v; S.sel = null; S.editingId = null; S.extendOnly = false; S.waitPop = null; S.settingsOpen = false; if (v === "msg" && S.openRoom) watchRoom(S.openRoom); render(); }
+    else if (act === "go") { S.view = v; S.accounts = false; S.sel = null; S.editingId = null; S.extendOnly = false; S.waitPop = null; S.settingsOpen = false; if (v === "msg") { if (!S.openRoom && !matchMedia("(orientation: portrait), (max-width: 760px)").matches) S.openRoom = "__admin"; watchRoom(S.openRoom === "__admin" ? myAdminRoomId() : S.openRoom); } render(); }
     else if (act === "month") { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + Number(v), 1); watchMonth(); render(); }
     else if (act === "thisMonth") { S.month = firstOfMonth(new Date()); watchMonth(); render(); }
     else if (act === "openDay") { S.date = v; S.view = "day"; S.sel = null; S.editingId = null; S.extendOnly = false; S.selWaitingEnd = false; S.waitPop = null; S.anon = !!S.profile.anonResDefault; watchDay(); render(); }
@@ -720,6 +875,19 @@ document.addEventListener("click", async (e) => {
     else if (act === "editCancel") { S.editingId = null; S.extendOnly = false; S.sel = null; render(); }
     else if (act === "cancel") { if (confirm("이 예약을 취소할까요?")) await cancelRes(v); }
     else if (act === "approve") { await approveRes(v); }
+    // ---- 4단계 ----
+    else if (act === "accounts") { S.accounts = true; render(); }
+    else if (act === "accountsClose") { S.accounts = false; render(); }
+    else if (act === "accTab") { S.accTab = v; render(); }
+    else if (act === "delUser") { const u = (S.allUsers || []).find(x => x.uid === v); if (u && confirm(`${u.name} 계정을 삭제할까요? 되돌릴 수 없어요.`)) { await deleteDoc(doc(db, "users", v)); toast("삭제했어요"); } }
+    else if (act === "noticeNew") { S.noticeEdit = "new"; render(); }
+    else if (act === "noticeEdit") { S.noticeEdit = v; render(); }
+    else if (act === "noticeCancel") { S.noticeEdit = null; render(); }
+    else if (act === "noticeOpen") { S.noticeOpen = S.noticeOpen === v ? null : v; render(); }
+    else if (act === "noticeDel") { if (confirm("이 공지를 삭제할까요?")) { await deleteDoc(doc(db, "notices", v)); toast("삭제했어요"); } }
+    else if (act === "rulesEdit") { S.rulesEdit = true; render(); }
+    else if (act === "rulesCancel") { S.rulesEdit = false; render(); }
+    else if (act === "neisSync") { render(); await syncNeis(false); render(); }
     // ---- 3단계 ----
     else if (act === "wait") await createWait();
     else if (act === "waitCancel") { if (confirm("이 대기를 취소할까요?")) await cancelWait(v); }
@@ -730,9 +898,17 @@ document.addEventListener("click", async (e) => {
     else if (act === "favor") await askFavor(v);
     else if (act === "dm") { const r = S.dayRes.find(x => x.id === v); if (r) await openRoomFor("res", r.id, r.display); }
     else if (act === "dmWait") { const w = S.dayWaits.find(x => x.id === v); if (w) await openRoomFor("wait", w.id, `${w.display} (대기자)`); }
-    else if (act === "openRoom") { S.openRoom = v; S.inquiry = null; S.roomMenu = false; watchRoom(v); render(); }
-    else if (act === "openNotes") { S.openRoom = null; S.inquiry = null; watchRoom(null); try { const m = lastRead(); m.__notes = Date.now(); localStorage.setItem("lastRead", JSON.stringify(m)); } catch { } render(); }
-    else if (act === "inquiry") { S.inquiry = true; S.openRoom = null; watchRoom(null); render(); }
+    else if (act === "openRoom") {
+      S.openRoom = v; S.roomMenu = false; S.pickTo = false; S.inqTo = null;
+      if (v === "__admin") { watchRoom(myAdminRoomId()); try { const m = lastRead(); m.__admin = Date.now(); localStorage.setItem("lastRead", JSON.stringify(m)); } catch { } }
+      else watchRoom(v);
+      render();
+    }
+    else if (act === "pickTo") { const t = new Set(S.inqTo || ["teacher"]); t.has(v) ? t.delete(v) : t.add(v); S.inqTo = [...t]; render(); }
+    else if (act === "pickToggle") { S.pickTo = !S.pickTo; S.roomMenu = false; render(); }
+    else if (act === "saveTo") { if (!S.inqTo?.length) { toast("받는 사람을 골라주세요"); return; } await setAdminTo(S.inqTo); S.pickTo = false; toast("받는 사람을 바꿨어요"); render(); }
+    else if (act === "inqAnon") { const cur = S.inqAnon ?? !!S.profile.anonDefault; if (cur && !confirm("실명으로 문의할까요? 관리자에게 이름이 보여요.")) return; S.inqAnon = !cur; render(); }
+    else if (act === "openNotes") { S.openRoom = null; watchRoom(null); render(); }
     else if (act === "roomAnon") await toggleRoomAnon(v);
     else if (act === "roomMenu") { S.roomMenu = !S.roomMenu; render(); }
     else if (act === "roomMenuClose") { S.roomMenu = false; render(); }
@@ -790,7 +966,7 @@ document.addEventListener("submit", async (e) => {
   try {
     if (f.dataset.form === "signup") {
       const prof = { role: S.signupRole, name: data.name.trim(), createdAt: serverTimestamp(), agreedRules: true };
-      if (S.signupRole === "student") prof.studentNo = data.studentNo.trim();
+      if (S.signupRole === "student") { prof.studentNo = data.studentNo.trim(); prof.noYear = schoolYear(); }
       else prof.approved = false;
       await setDoc(doc(db, "users", S.user.uid), prof);
       S.profile = (await getDoc(doc(db, "users", S.user.uid))).data();
@@ -821,8 +997,27 @@ document.addEventListener("submit", async (e) => {
       b.update(doc(db, "users", st[0].id), { studentAdmin: true });
       b.set(doc(db, "settings", "admins"), { saName: u.name, saNo: u.studentNo }, { merge: true });
       await b.commit(); toast("기장을 지정했어요"); f.reset();
+    } else if (f.dataset.form === "notice") {
+      const body = { title: data.title.trim(), body: data.body.trim(), pinned: !!data.pinned };
+      if (S.noticeEdit && S.noticeEdit !== "new") await updateDoc(doc(db, "notices", S.noticeEdit), body);
+      else await addDoc(collection(db, "notices"), { ...body, author: displayName(S.profile), createdMs: Date.now() });
+      S.noticeEdit = null; toast("공지를 올렸어요"); render();
+    } else if (f.dataset.form === "rules") {
+      const items = data.items.split("\n").map(x => x.trim()).filter(Boolean).slice(0, 20);
+      await setDoc(doc(db, "settings", "rules"), { items }); S.rulesEdit = false; toast("주의사항을 저장했어요"); render();
+    } else if (f.dataset.form === "neis") {
+      await setDoc(doc(db, "settings", "school"), { neisKey: data.key.trim(), office: "", code: "" }, { merge: true });
+      toast("저장했어요. 바로 불러올게요"); setTimeout(() => syncNeis(false), 500);
     } else if (f.dataset.form === "send") {
       const text = (data.text || "").trim(); if (!text || !S.openRoom) return;
+      if (S.openRoom === "__admin") {
+        const exist = myAdminRoomId();
+        if (!exist) {
+          const to = S.inqTo || ["teacher"]; if (!to.length) { toast("받는 사람을 골라주세요"); return; }
+          f.reset(); await openAdminRoom(to, text, S.inqAnon ?? !!S.profile.anonDefault); watchRoom(myAdminRoomId()); return;
+        }
+        f.reset(); await sendMsg(exist, text); return;
+      }
       f.reset(); await sendMsg(S.openRoom, text);
     } else if (f.dataset.form === "inquiry") {
       const to = [data.teacher && "teacher", data.sa && "sa"].filter(Boolean);
@@ -830,7 +1025,7 @@ document.addEventListener("submit", async (e) => {
       await openAdminRoom(to, data.text.trim(), !!data.anon); S.view = "msg"; watchRoom(S.openRoom); render();
     } else if (f.dataset.form === "profile") {
       const upd = { name: data.name.trim() };
-      if (S.profile.role === "student") upd.studentNo = data.studentNo.trim();
+      if (S.profile.role === "student") { upd.studentNo = data.studentNo.trim(); if (upd.studentNo !== S.profile.studentNo) upd.noYear = schoolYear(); }
       await updateDoc(doc(db, "users", S.user.uid), upd);
       S.meEdit = false; toast("저장했어요"); render();
     }
@@ -1046,16 +1241,16 @@ async function printerOn(p) {
 }
 
 // 휴일·단축일 저장 + 기존 예약 정리
-async function saveDaySetting(date, type, endMin, note) {
+async function saveDaySetting(date, type, endMin, note, fromNeis = false) {
   if (!date) return;
-  await setDoc(doc(db, "daySettings", date), type === "holiday" ? { type, note } : { type, endMin, note });
+  await setDoc(doc(db, "daySettings", date), type === "holiday" ? { type, note, ...(fromNeis ? { neis: true } : {}) } : { type, endMin, note });
   const found = await getDocs(query(collection(db, "reservations"), where("days", "array-contains", date)));
   const startsThatDay = found.docs.map(d => ({ id: d.id, ...d.data() }))
     .filter(r => ["confirmed", "pending"].includes(r.status) && ymd(new Date(r.startMs)) === date);
   let n = 0;
   if (type === "holiday") {
     for (const r of startsThatDay) { await adminRemove(r.id, "cancelled", `${dateLabel(date)}이 휴일(${note || "휴일"})로 지정되어 예약이 취소됐어요.`); n++; }
-    toast(`휴일로 지정했어요${n ? ` (예약 ${n}건 취소)` : ""}`);
+    if (!fromNeis) toast(`휴일로 지정했어요${n ? ` (예약 ${n}건 취소)` : ""}`);
   } else {
     const limit = msOf(date, endMin + NIGHT_MARGIN);
     const b = writeBatch(db);
@@ -1170,15 +1365,23 @@ function setRoomAnonLocal(id, v) { try { const m = JSON.parse(localStorage.getIt
 function allRooms() {
   const m = new Map(S.rooms);
   S.adminRooms.forEach(r => m.set(r.id, r));
+  const mine = myAdminRoomId(); if (mine) m.delete(mine);
   return [...m.values()].sort((a, b) => (b.lastMs || 0) - (a.lastMs || 0));
+}
+// 내가 관리자에게 문의한 방 (한 사람당 하나, 자동 알림과 합쳐서 "관리자" 대화로 보여줌)
+function myAdminRoomId() { for (const [id, r] of S.myRooms) if (r.kind === "admin") return id; return null; }
+function adminUnread() {
+  const lr = lastRead(), id = myAdminRoomId(), room = id && S.rooms.get(id);
+  const notesNew = S.notes.some(n => !n.roomId && (n.createdMs || 0) > (lr.__admin || 0));
+  const roomNew = room && room.lastMs && room.lastSide === "b" && room.lastMs > (lr.__admin || 0);
+  return notesNew || roomNew;
 }
 function mySide(room) { return S.myRooms.has(room.id) ? "a" : "b"; }
 function myRoomAnon(room) { return mySide(room) === "a" ? !!S.myRooms.get(room.id)?.anon : (room.kind === "admin" ? false : roomAnonLocal(room.id)); }
 function roomTitle(room) { return mySide(room) === "a" ? room.bTitle : (room.aDisplay || "익명"); }
 function unreadCount() {
   const lr = lastRead();
-  return allRooms().filter(r => r.lastMs && r.lastSide !== mySide(r) && r.lastMs > (lr[r.id] || 0)).length
-    + S.notes.filter(n => !n.roomId && (n.createdMs || 0) > (lr.__notes || 0)).length;
+  return allRooms().filter(r => r.lastMs && r.lastSide !== mySide(r) && r.lastMs > (lr[r.id] || 0)).length + (adminUnread() ? 1 : 0);
 }
 function myDisplay(anon) { return anon ? "익명" : displayName(S.profile); }
 
@@ -1198,7 +1401,20 @@ async function openRoomFor(kind, refId, bTitle, firstMsg) {
   if (firstMsg) await sendMsg(ref.id, firstMsg.text, firstMsg.type, firstMsg.data, anon);
   render(); return ref.id;
 }
+function adminTitle(to) {
+  const names = [];
+  if (to.includes("teacher")) names.push(S.adminInfo.teacherName ? `${S.adminInfo.teacherName} 쌤` : "선생님 관리자");
+  if (to.includes("sa")) names.push(S.adminInfo.saName ? `기장 ${S.adminInfo.saName}` : "기장");
+  return `관리자 문의 · ${names.join(", ")}`;
+}
+async function setAdminTo(to) {
+  const id = myAdminRoomId(); if (!id) return;
+  await updateDoc(doc(db, "rooms", id), { to, bTitle: adminTitle(to) });
+  await updateDoc(doc(db, "users", S.user.uid, "myRooms", id), { to });
+}
 async function openAdminRoom(to, text, anon) {
+  const exist = myAdminRoomId();
+  if (exist) { await sendMsg(exist, text); return; }
   const names = [];
   if (to.includes("teacher")) names.push(S.adminInfo.teacherName ? `${S.adminInfo.teacherName} 쌤` : "선생님 관리자");
   if (to.includes("sa")) names.push(S.adminInfo.saName ? `기장 ${S.adminInfo.saName}` : "기장");
@@ -1210,7 +1426,7 @@ async function openAdminRoom(to, text, anon) {
   await b.commit();
   S.myRooms.set(ref.id, { kind: "admin", to, anon });
   await sendMsg(ref.id, text, "text", null, anon);
-  S.openRoom = ref.id; S.inquiry = null; render();
+  render();
 }
 async function sendMsg(roomId, text, type = "text", data = null, anonOverride) {
   const room = S.rooms.get(roomId) || S.adminRooms.find(r => r.id === roomId) || { id: roomId, kind: S.myRooms.get(roomId)?.kind };
@@ -1229,7 +1445,8 @@ function watchRoom(id) {
   if (!id) return;
   S.unsub.msgs = onSnapshot(query(collection(db, "rooms", id, "msgs"), orderBy("ms"), limit(300)), s => {
     S.roomMsgs = s.docs.map(d => ({ id: d.id, ...d.data() }));
-    setRead(id); applyAcceptedExtends(); render();
+    setRead(id); if (S.openRoom === "__admin") { try { const m = lastRead(); m.__admin = Date.now(); localStorage.setItem("lastRead", JSON.stringify(m)); } catch { } }
+    applyAcceptedExtends(); render();
     const box = document.querySelector(".chat-body"); if (box) box.scrollTop = box.scrollHeight;
   }, () => toast("대화를 열 수 없어요"));
 }
