@@ -449,3 +449,6 @@ select{appearance:none;-webkit-appearance:none;padding-right:40px !important;
 .mbox.on{border-color:var(--accent);background:#F7F9FF;color:var(--accent-ink);font-weight:700}
 .mbox.all{grid-column:1 / -1}
 .settings.export{max-height:calc(100dvh - 100px);overflow-y:auto}
+.months.cols{grid-template-columns:repeat(3,minmax(0,1fr))}
+.mbox{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.settings.export{width:440px}

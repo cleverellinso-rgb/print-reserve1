@@ -676,40 +676,57 @@ function adminView() {
 
 /* ---------- 사용 기록 엑셀 받기 (관리자) ---------- */
 function ym(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; }
+const EXP_COLS = ["날짜", "요일", "프린터", "시작", "종료", "사용 시간", "사용 시간(분)", "예약자", "학년·반·번호", "익명 예약", "상태", "밤샘", "회수 완료"];
 function exportPanel() {
-  const now = new Date();
-  const y = S.expYear || (S.expYear = now.getFullYear());
-  const sel = S.expMonths || (S.expMonths = new Set([now.getMonth() + 1]));
-  const years = [now.getFullYear() + (now.getMonth() >= 10 ? 1 : 0), now.getFullYear(), now.getFullYear() - 1, now.getFullYear() - 2].filter((v, i, a) => a.indexOf(v) === i);
-  const all = sel.size === 12;
+  const now = new Date(), cy = now.getFullYear();
+  // 첫 기록이 있는 해부터 올해까지
+  if (S.firstYear == null && !S.firstYearLoading) {
+    S.firstYearLoading = true;
+    getDocs(query(collection(db, "reservations"), orderBy("startMs"), limit(1))).then(sn => {
+      S.firstYear = sn.docs[0] ? new Date(sn.docs[0].data().startMs).getFullYear() : cy; render();
+    }).catch(() => { S.firstYear = cy; render(); });
+  }
+  const fy = Math.min(S.firstYear ?? cy, cy);
+  const years = []; for (let y = cy; y >= fy; y--) years.push(y);
+  const ys = S.expYears || (S.expYears = new Set([cy]));
+  const ms = S.expMonths || (S.expMonths = new Set([now.getMonth() + 1]));
+  const cs = S.expCols || (S.expCols = new Set(EXP_COLS));
+  const box = (act, v, on, label, cls = "") => `<label class="mbox${on ? " on" : ""}${cls}"><input type="checkbox" data-act="${act}" data-v="${v}" ${on ? "checked" : ""}> ${label}</label>`;
+  const ready = ys.size && ms.size && cs.size;
+  const yLabel = ys.size === years.length && years.length > 1 ? "전체 연도" : [...ys].sort().map(y => y + "년").join("·");
+  const mLabel = ms.size === 12 ? "전체" : [...ms].sort((a, b) => a - b).join("·") + "월";
   return `<div class="sheet-back" data-act="exportOpen"></div><form class="settings export" data-form="export" role="dialog" aria-label="사용 기록 받기">
     <div class="between"><h2>사용 기록 받기</h2><button type="button" class="iconbtn" data-act="exportOpen" aria-label="닫기">${I.x}</button></div>
-    <p class="hint" style="margin:0">고른 달의 예약을 언제·누가·얼마나 썼는지 엑셀로 받아요. 달마다 시트가 따로 생기고, 맨 앞에 요약 시트가 있어요.</p>
-    <div class="iform"><label for="f-year">연도</label><div class="irow"><select id="f-year" data-input="expYear">${years.map(v => `<option value="${v}" ${v === y ? "selected" : ""}>${v}년</option>`).join("")}</select></div></div>
-    <fieldset class="months"><legend>달 선택</legend>
-      <label class="mbox all${all ? " on" : ""}"><input type="checkbox" data-act="expAll" ${all ? "checked" : ""}> 전체 (${y}년 1~12월)</label>
-      ${Array.from({ length: 12 }, (_, i) => i + 1).map(m => `<label class="mbox${sel.has(m) ? " on" : ""}"><input type="checkbox" data-act="expMonth" data-v="${m}" ${sel.has(m) ? "checked" : ""}> ${m}월</label>`).join("")}
-    </fieldset>
-    <label class="check"><input type="checkbox" name="cancelled"> 취소·거절·밀려난 예약도 넣기</label>
+    <p class="hint" style="margin:0">고른 연도·달의 예약을 엑셀로 받아요. 달마다 시트가 따로 생기고, 맨 앞에 요약 시트가 있어요.</p>
+    <fieldset class="months"><legend>연도 (첫 기록 ${fy}년부터)</legend>
+      ${box("expYearAll", "", ys.size === years.length, "전체 연도", " all")}
+      ${years.map(y => box("expYear", y, ys.has(y), y + "년")).join("")}</fieldset>
+    <fieldset class="months"><legend>달 (고른 연도마다 적용)</legend>
+      ${box("expAll", "", ms.size === 12, "전체 (1~12월)", " all")}
+      ${Array.from({ length: 12 }, (_, i) => i + 1).map(m => box("expMonth", m, ms.has(m), m + "월")).join("")}</fieldset>
+    <fieldset class="months cols"><legend>엑셀에 넣을 항목</legend>
+      ${box("expColAll", "", cs.size === EXP_COLS.length, "전체 항목", " all")}
+      ${EXP_COLS.map((c, i) => box("expCol", i, cs.has(c), c)).join("")}</fieldset>
+    <label class="check"><input type="checkbox" data-act="expCancel" ${S.expCancelled ? "checked" : ""}> 취소·거절·밀려난 예약도 넣기</label>
     <p class="hint" style="margin:0">${canSeeReal() ? "익명 예약도 실명으로 들어가요." : "익명 예약은 '익명'으로 들어가요 (실명은 선생님 관리자·제작자만)."}</p>
-    <button class="btn primary" type="submit" ${S.exporting || !sel.size ? "disabled" : ""}>${S.exporting ? "만드는 중…" : sel.size ? `엑셀 받기 (${y}년 ${all ? "전체" : [...sel].sort((a, b) => a - b).join("·") + "월"})` : "달을 골라주세요"}</button>
+    <button class="btn primary" type="submit" ${S.exporting || !ready ? "disabled" : ""}>${S.exporting ? "만드는 중…" : ready ? `엑셀 받기 (${yLabel} ${mLabel})` : "연도·달·항목을 하나 이상 골라주세요"}</button>
   </form>`;
 }
-async function exportUsage(year, months, withCancelled) {
-  months = [...months].sort((a, b) => a - b);
-  if (!months.length) throw new Error("달을 골라주세요");
-  const from = new Date(year, months[0] - 1, 1), to = new Date(year, months[months.length - 1], 1);
-  const picked = new Set(months.map(m => `${year}-${pad(m)}`));
+async function exportUsage(years, months, cols, withCancelled) {
+  years = [...years].sort(); months = [...months].sort((a, b) => a - b);
+  const colIdx = EXP_COLS.map((c, i) => cols.has(c) ? i : -1).filter(i => i >= 0);
+  if (!years.length || !months.length || !colIdx.length) throw new Error("연도·달·항목을 골라주세요");
+  const picks = years.flatMap(y => months.map(m => new Date(y, m - 1, 1)));   // 시트 순서
+  const picked = new Set(picks.map(ym));
+  const from = picks[0], last = picks[picks.length - 1], to = new Date(last.getFullYear(), last.getMonth() + 1, 1);
   S.exporting = true; render();
   try {
     const XLSX = await import("https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs");
     const snap = await getDocs(query(collection(db, "reservations"), where("startMs", ">=", from.getTime()), where("startMs", "<", to.getTime())));
     const KO = { confirmed: "확정", pending: "밤샘 승인 대기", cancelled: "취소", rejected: "밤샘 거절", pushed: "밀려남", suspended: "프린터 중지로 보류" };
-    let list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    list = list.filter(r => picked.has(ym(new Date(r.startMs))));
+    let list = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(r => picked.has(ym(new Date(r.startMs))));
     if (!withCancelled) list = list.filter(r => ["confirmed", "pending", "suspended"].includes(r.status));
     list.sort((a, b) => a.startMs - b.startMs);
-    // 실명: 선생님 관리자·제작자는 private에서, 그 외는 표시 이름 그대로
     const names = new Map();
     if (canSeeReal()) {
       for (let i = 0; i < list.length; i += 20) {
@@ -719,26 +736,23 @@ async function exportUsage(year, months, withCancelled) {
       }
     }
     const t = ms => { const d = new Date(ms); return hm(d.getHours() * 60 + d.getMinutes()); };
-    const head = ["날짜", "요일", "프린터", "시작", "종료", "사용 시간", "사용 시간(분)", "예약자", "학년·반·번호", "익명 예약", "상태", "밤샘", "회수 완료"];
     const byMonth = new Map();
     for (const r of list) {
       const sd = new Date(r.startMs), key = ym(sd);
       const real = names.get(r.id) || r.display;
       const m = /^(\d{4}) (.+)$/.exec(real);
       const mins = Math.round((r.endMs - r.startMs) / MIN);
-      const row = [ymd(sd), WD[sd.getDay()], `프린터${r.printer}`, t(r.startMs),
+      const full = [ymd(sd), WD[sd.getDay()], `프린터${r.printer}`, t(r.startMs),
         (ymd(new Date(r.endMs)) !== ymd(sd) ? "다음 날 " : "") + t(r.endMs),
         `${Math.floor(mins / 60)}시간 ${mins % 60}분`, mins,
         m ? m[2] : real, m ? splitNo(m[1]) : (real.endsWith("쌤") ? "선생님" : ""),
         r.anon ? "예" : "", KO[r.status] || r.status, isNight(r.startMs, r.endMs) ? "예" : "", r.collectedMs ? "예" : ""];
       if (!byMonth.has(key)) byMonth.set(key, []);
-      byMonth.get(key).push({ row, r, mins });
+      byMonth.get(key).push({ row: colIdx.map(i => full[i]), r, mins });
     }
     const wb = XLSX.utils.book_new();
-    // 요약 시트
     const sum = [["월", "예약 수", "프린터1 사용 시간(분)", "프린터2 사용 시간(분)", "합계(시간)", "밤샘 수", "취소·거절·밀려남"]];
-    for (let d = new Date(from); d < to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
-      if (!picked.has(ym(d))) continue;
+    for (const d of picks) {
       const items = byMonth.get(ym(d)) || [];
       const live = items.filter(x => ["confirmed", "pending", "suspended"].includes(x.r.status));
       const p1 = live.filter(x => x.r.printer === 1).reduce((a, x) => a + x.mins, 0), p2 = live.filter(x => x.r.printer === 2).reduce((a, x) => a + x.mins, 0);
@@ -747,14 +761,15 @@ async function exportUsage(year, months, withCancelled) {
     }
     const ws0 = XLSX.utils.aoa_to_sheet(sum); ws0["!cols"] = [14, 10, 20, 20, 12, 10, 16].map(w => ({ wch: w }));
     XLSX.utils.book_append_sheet(wb, ws0, "요약");
-    for (let d = new Date(from); d < to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
-      if (!picked.has(ym(d))) continue;
+    const widths = [12, 5, 9, 7, 13, 12, 11, 12, 16, 9, 16, 6, 9];
+    for (const d of picks) {
       const rows = (byMonth.get(ym(d)) || []).map(x => x.row);
-      const ws = XLSX.utils.aoa_to_sheet([head, ...(rows.length ? rows : [["이 달은 예약이 없어요"]])]);
-      ws["!cols"] = [12, 5, 9, 7, 13, 12, 11, 12, 16, 9, 16, 6, 9].map(w => ({ wch: w }));
+      const ws = XLSX.utils.aoa_to_sheet([colIdx.map(i => EXP_COLS[i]), ...(rows.length ? rows : [["이 달은 예약이 없어요"]])]);
+      ws["!cols"] = colIdx.map(i => ({ wch: widths[i] }));
       XLSX.utils.book_append_sheet(wb, ws, `${d.getFullYear()}년 ${d.getMonth() + 1}월`);
     }
-    XLSX.writeFile(wb, `3D프린터_사용기록_${year}년_${months.length === 12 ? "전체" : months.join("·") + "월"}.xlsx`);
+    const yName = years.length > 1 ? `${years[0]}-${years[years.length - 1]}년` : `${years[0]}년`;
+    XLSX.writeFile(wb, `3D프린터_사용기록_${yName}_${months.length === 12 ? "전체" : months.join("·") + "월"}.xlsx`);
     toast(`엑셀을 받았어요 (예약 ${list.length}건)`);
   } finally { S.exporting = false; render(); }
 }
@@ -1009,6 +1024,14 @@ document.addEventListener("click", async (e) => {
     else if (act === "exportOpen") { S.exportOpen = !S.exportOpen; render(); }
     else if (act === "expAll") { S.expMonths = S.expMonths?.size === 12 ? new Set() : new Set(Array.from({ length: 12 }, (_, i) => i + 1)); render(); }
     else if (act === "expMonth") { const m = Number(v); S.expMonths.has(m) ? S.expMonths.delete(m) : S.expMonths.add(m); render(); }
+    else if (act === "expYear") { const y = Number(v); S.expYears.has(y) ? S.expYears.delete(y) : S.expYears.add(y); render(); }
+    else if (act === "expYearAll") {
+      const cy = new Date().getFullYear(), fy = Math.min(S.firstYear ?? cy, cy), all = []; for (let y = cy; y >= fy; y--) all.push(y);
+      S.expYears = S.expYears.size === all.length ? new Set() : new Set(all); render();
+    }
+    else if (act === "expCol") { const c = EXP_COLS[Number(v)]; S.expCols.has(c) ? S.expCols.delete(c) : S.expCols.add(c); render(); }
+    else if (act === "expCancel") { S.expCancelled = !S.expCancelled; render(); }
+    else if (act === "expColAll") { S.expCols = S.expCols.size === EXP_COLS.length ? new Set() : new Set(EXP_COLS); render(); }
     else if (act === "accountsClose") { S.accounts = false; render(); }
     else if (act === "accTab") { S.accTab = v; render(); }
     else if (act === "delUser") { const u = (S.allUsers || []).find(x => x.uid === v); if (u && confirm(`${u.name} 계정을 삭제할까요? 되돌릴 수 없어요.`)) { await deleteDoc(doc(db, "users", v)); toast("삭제했어요"); } }
@@ -1086,7 +1109,6 @@ function onSlot(p, min) {
 
 document.addEventListener("change", (e) => {
   const k = e.target.dataset.input; if (!k || !e.target.value) return;
-  if (k === "expYear") { S.expYear = Number(e.target.value); render(); return; }
   const v = toMin(e.target.value);
   const p = S.sel?.printer ?? S.pickedPrinter ?? firstOnPrinter();
   const cur = S.sel || { printer: p, start: v, end: v + 60 };
@@ -1135,7 +1157,7 @@ document.addEventListener("submit", async (e) => {
       b.set(doc(db, "settings", "admins"), { saName: u.name, saNo: u.studentNo }, { merge: true });
       await b.commit(); toast("기장을 지정했어요"); f.reset();
     } else if (f.dataset.form === "export") {
-      await exportUsage(S.expYear, S.expMonths, !!data.cancelled);
+      await exportUsage(S.expYears, S.expMonths, S.expCols, !!S.expCancelled);
     } else if (f.dataset.form === "notice") {
       // 빈 칸이면 어디가 비었는지 바로 알려주기 (브라우저 기본 경고는 화면 밖에 떠서 안 보였음)
       if (!data.title.trim()) { toast("제목을 입력해 주세요"); f.elements.title.focus(); f.elements.title.classList.add("bad"); return; }
